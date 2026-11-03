@@ -1112,6 +1112,198 @@ long 获取文件大小(const char* 路径) {
     return 文件大小;
 }
 
+// ==================== 原始内存 / 二进制文件 / 内存映射（阶段0.2） ====================
+// 语言层「指针」的 IR 表示就是裸指针，C 侧统一 void*。偏移与字节数取语言「整数」
+// （int32），函数内部一律提升为 long long 再做指针运算，故单次访问上限 2 GiB − 1；
+// 超过 2 GiB 的文件按段处理（rydb / ryai 均按块访问）。
+// 这些原语不做运行期越界/空指针检查：与 C 语义一致，是给上层库自行约束的底层入口。
+
+void* 分配内存(int 字节) {
+    if (字节 <= 0) return NULL;
+    return calloc((size_t)字节, 1);
+}
+
+void 释放内存(void* 指针) {
+    free(指针);
+}
+
+int 取字节(void* 基址, int 偏移) {
+    return (int)*(const unsigned char*)((const char*)基址 + (long long)偏移);
+}
+
+void 存字节(void* 基址, int 偏移, int 值) {
+    *(unsigned char*)((char*)基址 + (long long)偏移) = (unsigned char)(值 & 0xFF);
+}
+
+int 取整数32(void* 基址, int 偏移) {
+    int 值;
+    memcpy(&值, (const char*)基址 + (long long)偏移, sizeof(值));
+    return 值;
+}
+
+void 存整数32(void* 基址, int 偏移, int 值) {
+    memcpy((char*)基址 + (long long)偏移, &值, sizeof(值));
+}
+
+long long 取整数64(void* 基址, int 偏移) {
+    long long 值;
+    memcpy(&值, (const char*)基址 + (long long)偏移, sizeof(值));
+    return 值;
+}
+
+void 存整数64(void* 基址, int 偏移, long long 值) {
+    memcpy((char*)基址 + (long long)偏移, &值, sizeof(值));
+}
+
+// 语言层「整数」(i32) 实参的升宽入口，避免 IR 里 i32 实参直接喂给 i64 形参。
+void 存整数64_32(void* 基址, int 偏移, int 值) {
+    存整数64(基址, 偏移, (long long)值);
+}
+
+double 取浮点32(void* 基址, int 偏移) {
+    float 值;
+    memcpy(&值, (const char*)基址 + (long long)偏移, sizeof(值));
+    return (double)值;
+}
+
+void 存浮点32(void* 基址, int 偏移, double 值) {
+    float 单精度值 = (float)值;
+    memcpy((char*)基址 + (long long)偏移, &单精度值, sizeof(单精度值));
+}
+
+// 注：clang 中文内建把「内存复制」定义为 memcpy 别名，故此处用「内存块复制」避免冲突。
+void 内存块复制(void* 目标, void* 源, int 字节) {
+    if (字节 <= 0 || 目标 == NULL || 源 == NULL) return;
+    memmove(目标, 源, (size_t)字节);
+}
+
+void 内存填充(void* 基址, int 值, int 字节) {
+    if (字节 <= 0 || 基址 == NULL) return;
+    memset(基址, 值 & 0xFF, (size_t)字节);
+}
+
+// ---- 二进制文件句柄（槽号 = 整数；-1 = 失败）----
+#define 二进制文件槽数 256
+static FILE* 二进制文件表[二进制文件槽数];
+static int 二进制文件占用[二进制文件槽数];
+
+static FILE* 取二进制文件(int 句柄) {
+    if (句柄 < 0 || 句柄 >= 二进制文件槽数) return NULL;
+    return 二进制文件表[句柄];
+}
+
+// 以读写方式打开（不存在则创建）；返回槽号，失败返回 -1。
+int 打开文件读写(const char* 路径) {
+    FILE* 文件 = UTF8打开文件(路径, "r+b");
+    if (!文件) 文件 = UTF8打开文件(路径, "wb+");
+    if (!文件) return -1;
+    for (int i = 0; i < 二进制文件槽数; i++) {
+        if (!二进制文件占用[i]) {
+            二进制文件表[i] = 文件;
+            二进制文件占用[i] = 1;
+            return i;
+        }
+    }
+    fclose(文件);
+    return -1;
+}
+
+// 从当前位置读入 字节 个字节；返回实际读到的字节数，失败返回 -1。
+int 读块(int 句柄, void* 缓冲, int 字节) {
+    FILE* 文件 = 取二进制文件(句柄);
+    if (!文件 || 缓冲 == NULL || 字节 <= 0) return -1;
+    return (int)fread(缓冲, 1, (size_t)字节, 文件);
+}
+
+// 从当前位置写入 字节 个字节；返回实际写入的字节数，失败返回 -1。
+int 写块(int 句柄, void* 缓冲, int 字节) {
+    FILE* 文件 = 取二进制文件(句柄);
+    if (!文件 || 缓冲 == NULL || 字节 < 0) return -1;
+    return (int)fwrite(缓冲, 1, (size_t)字节, 文件);
+}
+
+// 绝对定位（相对文件首）；成功返回 0，失败返回 -1。
+int 定位(int 句柄, int 偏移) {
+    FILE* 文件 = 取二进制文件(句柄);
+    if (!文件) return -1;
+#ifdef _WIN32
+    return (_fseeki64(文件, (long long)偏移, SEEK_SET) == 0) ? 0 : -1;
+#else
+    return (fseeko(文件, (off_t)偏移, SEEK_SET) == 0) ? 0 : -1;
+#endif
+}
+
+// 关闭句柄并释放槽位；成功返回 0，失败返回 -1。
+int 关闭文件(int 句柄) {
+    FILE* 文件 = 取二进制文件(句柄);
+    if (!文件) return -1;
+    二进制文件表[句柄] = NULL;
+    二进制文件占用[句柄] = 0;
+    return (fclose(文件) == 0) ? 0 : -1;
+}
+
+// 文件字节长度；失败返回 -1，超过 INT32_MAX 时饱和到 INT32_MAX。
+int 文件长度(const char* 路径) {
+    FILE* 文件 = UTF8打开文件(路径, "rb");
+    if (!文件) return -1;
+    long long 长度 = -1;
+#ifdef _WIN32
+    _fseeki64(文件, 0, SEEK_END);
+    长度 = _ftelli64(文件);
+#else
+    fseeko(文件, 0, SEEK_END);
+    长度 = (long long)ftello(文件);
+#endif
+    fclose(文件);
+    if (长度 < 0) return -1;
+    if (长度 > 0x7FFFFFFFLL) return 0x7FFFFFFF;
+    return (int)长度;
+}
+
+// ---- 内存映射（只读整文件视图）----
+// 成功返回映射基址（生命期到 解除映射 为止）；失败返回 NULL。
+void* 映射文件(const char* 路径) {
+#ifdef _WIN32
+    int 宽长度 = MultiByteToWideChar(CP_UTF8, 0, 路径, -1, NULL, 0);
+    if (宽长度 <= 0) return NULL;
+    wchar_t* 宽路径 = (wchar_t*)malloc((size_t)宽长度 * sizeof(wchar_t));
+    if (!宽路径) return NULL;
+    MultiByteToWideChar(CP_UTF8, 0, 路径, -1, 宽路径, 宽长度);
+    HANDLE 文件句柄 = CreateFileW(宽路径, GENERIC_READ, FILE_SHARE_READ, NULL,
+                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    free(宽路径);
+    if (文件句柄 == INVALID_HANDLE_VALUE) return NULL;
+    HANDLE 映射句柄 = CreateFileMappingW(文件句柄, NULL, PAGE_READONLY, 0, 0, NULL);
+    CloseHandle(文件句柄);
+    if (映射句柄 == NULL) return NULL;
+    void* 基址 = MapViewOfFile(映射句柄, FILE_MAP_READ, 0, 0, 0);
+    CloseHandle(映射句柄);
+    return 基址;
+#else
+    int 文件句柄 = open(路径, O_RDONLY);
+    if (文件句柄 < 0) return NULL;
+    struct stat 信息;
+    if (fstat(文件句柄, &信息) != 0 || 信息.st_size <= 0) {
+        close(文件句柄);
+        return NULL;
+    }
+    void* 基址 = mmap(NULL, (size_t)信息.st_size, PROT_READ, MAP_PRIVATE, 文件句柄, 0);
+    close(文件句柄);
+    return (基址 == MAP_FAILED) ? NULL : 基址;
+#endif
+}
+
+// 解除映射；字节数仅 POSIX munmap 需要（Windows 忽略）。
+void 解除映射(void* 基址, int 字节) {
+    if (基址 == NULL) return;
+#ifdef _WIN32
+    (void)字节;
+    UnmapViewOfFile(基址);
+#else
+    if (字节 > 0) munmap(基址, (size_t)字节);
+#endif
+}
+
 // ==================== 命令行参数 ====================
 
 static int 全局参数数量 = 0;
@@ -2336,6 +2528,42 @@ typedef struct {
     s->数据 = 拷贝;
     s->长度 = 获取字符数(拷贝);
     return s;
+}
+
+// 把 [数据, 数据+字节数) 复制为胖字符串（二进制安全：按显式字节数拷贝，遇 0 不截断）。
+字符串对象* 胖字符串从字节(const void* 数据, int 字节数) {
+    if (数据 == NULL || 字节数 < 0) return NULL;
+    char* 拷贝 = (char*)malloc((size_t)字节数 + 1);
+    if (拷贝 == NULL) return NULL;
+    if (字节数 > 0) memcpy(拷贝, 数据, (size_t)字节数);
+    拷贝[字节数] = '\0';
+    字符串对象* s = (字符串对象*)malloc(sizeof(字符串对象));
+    if (s == NULL) { free(拷贝); return NULL; }
+    s->数据 = 拷贝;
+    s->长度 = 获取字符数(拷贝);
+    return s;
+}
+
+// 取 [基址+偏移, 基址+偏移+字节) 为胖字符串。
+字符串对象* 取文本(void* 基址, int 偏移, int 字节) {
+    if (基址 == NULL || 字节 < 0) return NULL;
+    return 胖字符串从字节((const char*)基址 + (long long)偏移, 字节);
+}
+
+// 宿主链（裸 char* 字符串）用：按显式字节数复制为 NUL 结尾的独立文本（二进制安全）。
+char* 字节转文本(const void* 数据, int 字节数) {
+    if (数据 == NULL || 字节数 < 0) return NULL;
+    char* 拷贝 = (char*)malloc((size_t)字节数 + 1);
+    if (拷贝 == NULL) return NULL;
+    if (字节数 > 0) memcpy(拷贝, 数据, (size_t)字节数);
+    拷贝[字节数] = '\0';
+    return 拷贝;
+}
+
+// 宿主链（裸 char*）用的取文本。
+char* 取文本原始(void* 基址, int 偏移, int 字节) {
+    if (基址 == NULL || 字节 < 0) return NULL;
+    return 字节转文本((const char*)基址 + (long long)偏移, 字节);
 }
 
 const char* 胖字符串数据(字符串对象* s) {
