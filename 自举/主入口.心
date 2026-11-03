@@ -656,20 +656,20 @@
                     // 阶段10 续70：BOLT 仅支持 ELF 可执行文件，且需要工具链内的 llvm-bolt。
                     如果 (BOLT模式 ?= 1) {
                         如果 (目标为窗口平台 ?= 1) {
-                            ("错误[C014]: --BOLT 仅支持 ELF 目标（PE 可执行文件不支持 BOLT）")输出错误;
+                            ("错误[C014]: --BOLT 仅支持 ELF 目标（PE 可执行文件不支持 BOLT）；Windows 宿主请改用 --LTO / --PGO")输出错误;
                             (1)退出进程;
                         }
                         如果 (是否动态库 ?= 0) { } 否则 {
-                            ("错误[C014]: --BOLT 仅支持宿主可执行文件（动态库 / .wasm 不支持）")输出错误;
+                            ("错误[C014]: --BOLT 仅支持宿主可执行文件（动态库 / .wasm 不支持）；请去掉 --BOLT 或改为宿主可执行文件")输出错误;
                             (1)退出进程;
                         }
                         如果 (宿主OS长 ?= 0) { } 否则 {
-                            ("错误[C014]: --BOLT 需要 Linux 宿主（当前宿主工具链为 Windows，llvm-bolt 不处理 PE）")输出错误;
+                            ("错误[C014]: --BOLT 需要 Linux 宿主（当前宿主工具链为 Windows，llvm-bolt 不处理 PE）；请改用 --LTO / --PGO")输出错误;
                             (1)退出进程;
                         }
                         ("/mnt/d/src/riyue/llvm/llvm-build-linux/bin/llvm-bolt")文件存在 = BOLT工具在;
                         如果 (BOLT工具在 ?= 0) {
-                            ("错误[C014]: --BOLT 需要工具链中的 llvm-bolt（/mnt/d/src/riyue/llvm/llvm-build-linux/bin/llvm-bolt 不存在）；请先构建 LLVM bolt 项目")输出错误;
+                            ("错误[C014]: --BOLT 需要工具链中的 llvm-bolt（/mnt/d/src/riyue/llvm/llvm-build-linux/bin/llvm-bolt 不存在）；请先按 -DLLVM_ENABLE_PROJECTS=bolt 构建 LLVM，或改用 --LTO / --PGO")输出错误;
                             (1)退出进程;
                         }
                     }
@@ -681,7 +681,7 @@
                                 (1)退出进程;
                             }
                         } 否则 {
-                            ("错误[C014]: --LTO / --PGO 仅支持宿主可执行文件（当前产物为动态库 / .wasm）")输出错误;
+                            ("错误[C014]: --LTO / --PGO 仅支持宿主可执行文件（当前产物为动态库 / .wasm）；请去掉该开关或改为宿主可执行文件")输出错误;
                             (1)退出进程;
                         }
                     }
