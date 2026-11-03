@@ -374,6 +374,73 @@ CASE_NO=0
     return 0
 }
 
+# LTO / PGO 自测（R10 10B）：宿主可执行文件两条后端路径各跑一遍。
+# PGO 走「生成 → 运行采样 → llvm-profdata 合并 → 使用」完整链路；
+# 采样目录必须为 ASCII（clang 按 ANSI 代码页解释中文路径会生成乱码目录）。
+# 计入门禁（失败即 Fail+1），但不计入 Pass（Pass 只统计 示例/*.心）。
+LTO与PGO自测() {
+    rm -f out_t out_t.exe
+    rm -rf _pgo_smoke
+    expected=$(cat 示例/定宽测试.期望)
+
+    timeout $TIMEOUT_COMPILE ./日月.exe --LTO 示例/定宽测试.心 out_t > /dev/null 2> 阶段/.lto_cmp
+    if [ $? -ne 0 ]; then
+        echo "FAIL: LTO（编译失败）"
+        sed 's/\r//' 阶段/.lto_cmp | head -5
+        清理产物
+        return 1
+    fi
+    actual=$(timeout $TIMEOUT_RUN $OUT_EXE 2>/dev/null | sed 's/\r//')
+    if [ "$actual" != "$expected" ]; then
+        echo "FAIL: LTO（输出不匹配）"
+        清理产物
+        return 1
+    fi
+
+    mkdir -p _pgo_smoke
+    timeout $TIMEOUT_COMPILE ./日月.exe --PGO生成=_pgo_smoke 示例/定宽测试.心 out_t > /dev/null 2> 阶段/.pgo_cmp
+    if [ $? -ne 0 ]; then
+        echo "FAIL: PGO 生成（编译失败）"
+        sed 's/\r//' 阶段/.pgo_cmp | head -5
+        清理产物
+        rm -rf _pgo_smoke
+        return 1
+    fi
+    timeout $TIMEOUT_RUN $OUT_EXE > /dev/null 2>&1
+    if [ $? -ne 0 ]; then
+        echo "FAIL: PGO 生成（采样运行失败）"
+        清理产物
+        rm -rf _pgo_smoke
+        return 1
+    fi
+    "$LLVM_BIN/llvm-profdata" merge -o _pgo_smoke/merged.profdata _pgo_smoke/*.profraw > 阶段/.pgo_merge 2>&1
+    if [ $? -ne 0 ] || [ ! -f _pgo_smoke/merged.profdata ]; then
+        echo "FAIL: PGO（llvm-profdata 合并失败）"
+        sed 's/\r//' 阶段/.pgo_merge | head -5
+        清理产物
+        rm -rf _pgo_smoke
+        return 1
+    fi
+    rm -f out_t out_t.exe
+    timeout $TIMEOUT_COMPILE ./日月.exe --PGO使用=_pgo_smoke/merged.profdata 示例/定宽测试.心 out_t > /dev/null 2> 阶段/.pgo_cmp
+    if [ $? -ne 0 ]; then
+        echo "FAIL: PGO 使用（编译失败）"
+        sed 's/\r//' 阶段/.pgo_cmp | head -5
+        清理产物
+        rm -rf _pgo_smoke
+        return 1
+    fi
+    actual=$(timeout $TIMEOUT_RUN $OUT_EXE 2>/dev/null | sed 's/\r//')
+    rm -rf _pgo_smoke
+    清理产物
+    if [ "$actual" != "$expected" ]; then
+        echo "FAIL: PGO 使用（输出不匹配）"
+        return 1
+    fi
+    echo "OK: LTO / PGO（生成 → profdata 合并 → 使用）"
+    return 0
+}
+
 # 错误诊断自测（改进计划 Task 3.4）：语义 / 语法 / 入口 / 导入 / 档位五类错误
 # 须给出带错误码的诊断，且编译失败时不留中间产物。判据在 测试/错误诊断测试.sh。
 # 计入门禁（失败即 Fail+1），但不计入 Pass（Pass 只统计 示例/*.心）。
@@ -421,6 +488,10 @@ CASE_NO=0
     if ! 错误诊断自测; then
         FAIL=$((FAIL + 1))
         FAIL_LIST="$FAIL_LIST 错误诊断"
+    fi
+    if ! LTO与PGO自测; then
+        FAIL=$((FAIL + 1))
+        FAIL_LIST="$FAIL_LIST LTO/PGO"
     fi
 }
 
@@ -552,6 +623,7 @@ CASE_NO=0
     rm -f _cinterop.dll
     rm -f _clink_add.o _clink_mul.o _clink_sub.o _clink.a
     rm -rf _clink_lib
+    rm -rf _pgo_smoke
 
     echo ""
     echo "=== Result ==="
