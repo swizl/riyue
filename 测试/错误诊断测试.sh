@@ -5,6 +5,7 @@
 #       且编译失败时**不产出中间产物**（避免「报错却仍生成半成品」）。
 # 覆盖错误码：C001 未声明标识符、C003 解析失败（含选择性导入名单非法）、
 #             C004 无法读取输入文件、C005 找不到模块 / 循环导入、C014 未知档位、
+#             C008 交叉 / WASI 未支持调用（R10 10D）、
 #             C018 实参个数不匹配（少传 / 多传）、C007 遍历非数组（R12）、
 #             未声明函数调用报 C001（R12）、
 #             C017 嵌套过深（以 300 层嵌套括号验证安全阀有界，非绑定单一码）。
@@ -203,7 +204,42 @@ else
     fi
 fi
 
+# R10 10D：WASI 子集只支持 fd_write / proc_exit。程序使用文件（未支持的
+# WASI 调用）时必须在编译期（链接阶段）报 C008 并非零退出，不得产出 .wasm
+# 留待运行时 trap；诊断需点名「fd_write / proc_exit」子集。
+printf '%s\n' '函数 主程序 { ("示例/定宽测试.心")读取文件 = 内容; ("读了")打印; }' > "$WORK/wasi文件.心"
+rm -f "$WORK/wasi文件.wasm"
+got=$(timeout $TMO ./日月.exe --目标=wasm32-wasip1 "$WORK/wasi文件.心" "$WORK/wasi文件.wasm" 2>&1)
+rc=$?
+if [ "$rc" -ne 0 ] && [ ! -f "$WORK/wasi文件.wasm" ] \
+   && echo "$got" | grep -q '错误\[C008\]' \
+   && echo "$got" | grep -q 'fd_write'; then
+    echo "OK: WASI 未支持调用（读取文件 → C008，不产 .wasm）"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL: WASI 未支持调用（退出码 $rc，产物或诊断不符）"
+    echo "    实际输出: $(echo "$got" | sed 's/\r//' | tail -3 | tr '\n' ' ')"
+    FAIL=$((FAIL + 1))
+fi
+
+# R10 10C：不支持的交叉产物（aarch64-windows 可执行文件；当前仅支持其动态库）须报 C008，
+# 并指向「提供目标 sysroot」的手动链接指引（语法规范.md §十四）。
+printf '%s\n' '函数 主程序 { ("你好")打印; }' > "$WORK/交叉不支持.心"
+rm -f "$WORK/交叉不支持"
+got=$(timeout $TMO ./日月.exe --目标=aarch64-w64-windows-gnu "$WORK/交叉不支持.心" "$WORK/交叉不支持" 2>&1)
+rc=$?
+if [ "$rc" -ne 0 ] && [ ! -f "$WORK/交叉不支持" ] \
+   && echo "$got" | grep -q '错误\[C008\]' \
+   && echo "$got" | grep -q 'sysroot'; then
+    echo "OK: 不支持的交叉产物（C008 + sysroot 指引）"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL: 不支持的交叉产物（退出码 $rc，诊断未含 sysroot 指引）"
+    echo "    实际输出: $(echo "$got" | sed 's/\r//' | tail -3 | tr '\n' ' ')"
+    FAIL=$((FAIL + 1))
+fi
+
 echo ""
 echo "错误诊断: 通过 $PASS  失败 $FAIL"
 [ "$FAIL" -eq 0 ] || exit 1
-echo "OK: 错误诊断（C001/C003/C004/C005/C014/C018 + 深嵌套安全阀 均报码/不产半成品）"
+echo "OK: 错误诊断（C001/C003/C004/C005/C008/C014/C018 + 深嵌套安全阀 均报码/不产半成品）"
