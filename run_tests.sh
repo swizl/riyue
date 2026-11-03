@@ -26,7 +26,7 @@ case "$(uname -s)" in
         ;;
 esac
 
-# 门禁：全量跑时 Pass 不得低于用例总数，Fail 必须为 0（当前 示例/*.心 共 223 个）。
+# 门禁：全量跑时 Pass 不得低于用例总数，Fail 必须为 0（当前 示例/*.心 共 224 个）。
 # 约束：本脚本必须单独串行运行——不得与其他编译/回归任务并发（两份 LLVM 工具链
 # 同时压提交内存会触发 MSYS2 fork 半残 + 整机 bugcheck 0xEF，见 守卫 注释）。
 #
@@ -35,9 +35,9 @@ esac
 #   ./run_tests.sh --分片 1/8    只跑第 1 片：示例按文件名排序切块，跳过专项自测，
 #                                门禁 = 本片全过（Pass = 本片用例数、Fail = 0）
 #
-# 分片用意：单次风险面从 223 例收缩到 1/N；配合 限流运行.ps1 的 Job Object 硬上限
+# 分片用意：单次风险面从 225 例收缩到 1/N；配合 限流运行.ps1 的 Job Object 硬上限
 # （串行执行时作业上限≈单用例上限），一片里的用例作恶只会拖垮这一片，不会拖垮整机。
-MIN_PASS=223
+MIN_PASS=225
 LOG=阶段/回归.log
 
 # 分片参数（变量名用 ASCII：bash 的变量名不保证支持多字节，函数名可以）
@@ -454,6 +454,63 @@ LTO与PGO自测() {
     return 1
 }
 
+# R9 析构 IR 差异自测：同一程序「不声明析构 / 声明空析构」两版 IR 的差异
+# 只允许出现在析构函数定义与其调用点（未声明析构的结构体不得产生额外代码）。
+# 计入门禁（失败即 Fail+1），但不计入 Pass（Pass 只统计 示例/*.心）。
+析构IR自测() {
+    cat > 阶段/.ds_no.心 <<'EOF'
+结构体 只 {
+    值: 整数;
+}
+
+函数 主程序 {
+    只 { 值: 7 } = 甲;
+    (甲.值)打印;
+}
+EOF
+    cat > 阶段/.ds_yes.心 <<'EOF'
+结构体 只 {
+    值: 整数;
+
+    析构() { }
+}
+
+函数 主程序 {
+    只 { 值: 7 } = 甲;
+    (甲.值)打印;
+}
+EOF
+    if ! timeout $TIMEOUT_COMPILE ./日月.exe 阶段/.ds_no.心 阶段/.ds_no > 阶段/.ds_no_cmp 2>&1; then
+        echo "FAIL: 析构IR（无析构版编译失败）"
+        sed 's/\r//' 阶段/.ds_no_cmp | head -5
+        rm -f 阶段/.ds_no* 阶段/.ds_yes*
+        return 1
+    fi
+    if ! timeout $TIMEOUT_COMPILE ./日月.exe 阶段/.ds_yes.心 阶段/.ds_yes > 阶段/.ds_yes_cmp 2>&1; then
+        echo "FAIL: 析构IR（含析构版编译失败）"
+        sed 's/\r//' 阶段/.ds_yes_cmp | head -5
+        rm -f 阶段/.ds_no* 阶段/.ds_yes*
+        return 1
+    fi
+    if diff -q 阶段/.ds_no.ll 阶段/.ds_yes.ll > /dev/null 2>&1; then
+        echo "FAIL: 析构IR（两版 IR 完全相同，析构未产生代码）"
+        rm -f 阶段/.ds_no* 阶段/.ds_yes*
+        return 1
+    fi
+    diff -u 阶段/.ds_no.ll 阶段/.ds_yes.ll > 阶段/.ds_diff 2>&1
+    # 允许的差异行：析构函数定义 / 其自参存储 / 调用点的实参加载与调用。
+    BAD=$(grep -E '^[+-]' 阶段/.ds_diff | grep -vE '^(---|\+\+\+)' \
+        | grep -vE '^[+-](定义 内部 空类型 @[^ ]*_析构\(指针 %[^ ]*_in\) \{|入口:|%[^ ]* = 分配 指针, 对齐 8|存储 指针 %[^ ]*_in, 指针 %[^ ]*, 对齐 8|返回 空类型|\}|  %tmp[0-9]+ = 加载 指针, 指针 %[^ ]*, 对齐 8|调用 空类型 \(指针\) @[^ ]*_析构\(指针 %tmp[0-9]+\)|)$')
+    rm -f 阶段/.ds_no* 阶段/.ds_yes* 阶段/.ds_diff
+    if [ -n "$BAD" ]; then
+        echo "FAIL: 析构IR（出现析构调用之外的差异）"
+        echo "$BAD" | head -10
+        return 1
+    fi
+    echo "OK: 析构IR差异仅限析构调用"
+    return 0
+}
+
 专项自测() {
     # 前置构建：示例/C互操作测试.心 运行期要加载 ./_cinterop.dll，分片模式也必须先
     # 构建，否则该用例必然失败（缺的是依赖，不是用例本身）。
@@ -488,6 +545,10 @@ LTO与PGO自测() {
     if ! 错误诊断自测; then
         FAIL=$((FAIL + 1))
         FAIL_LIST="$FAIL_LIST 错误诊断"
+    fi
+    if ! 析构IR自测; then
+        FAIL=$((FAIL + 1))
+        FAIL_LIST="$FAIL_LIST 析构IR"
     fi
     if ! LTO与PGO自测; then
         FAIL=$((FAIL + 1))
