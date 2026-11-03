@@ -3042,7 +3042,7 @@ typedef struct {
 
 // 阶段3C：保守 GC 接线（实现见文件末尾 GC 段）。默认不登记（GC 未启用时零开销）。
 void 注销GC对象(void* 对象);
-static void GC登记容器(void* 对象, void (*析构)(void*));
+static void GC登记容器(void* 对象, void (*析构)(void*), int 种类);
 static void GC析构动态数组(void* 对象);
 static void GC析构动态字符串数组(void* 对象);
 
@@ -3055,7 +3055,7 @@ static void GC析构动态字符串数组(void* 对象);
     arr->数组大小 = 0;
     arr->容量 = 动态数组初始大小;
     // 阶段3C：GC 启用时登记（清除时连同 arr->数据 一并释放）
-    GC登记容器(arr, GC析构动态数组);
+    GC登记容器(arr, GC析构动态数组, 1);
     return arr;
 }
 
@@ -3218,7 +3218,7 @@ typedef struct {
     arr->数组大小 = 0;
     arr->容量 = 动态数组初始大小;
     // 阶段3C：GC 启用时登记（清除时连同 arr->数据 一并释放）
-    GC登记容器(arr, GC析构动态字符串数组);
+    GC登记容器(arr, GC析构动态字符串数组, 2);
     return arr;
 }
 
@@ -3380,6 +3380,10 @@ void 释放通道函数(通道数据* ch) {
 // Windows 用纤程（Fiber）承载，POSIX/Linux 用 ucontext 上下文切换，两者语义一致。
 // 语义：创建协程时不执行；首次「恢复」才开始执行，运行至「让出」暂停并把让出值交给恢复者；
 // 协程体返回后标记已完成，之后「恢复」归返 0。让出值以 整数（int）槽传递（语言层为 整数）。
+// GC 根集：协程栈不在当前线程栈的扫描区间内，创建/切换到协程时把 [栈低, 栈高) 登记为根区。
+void 注册GC根区(void* 起, size_t 字节);
+void 注销GC根区(void* 起);
+
 typedef struct {
     void (*入口)(void*);   // 协程体函数（签名 空类型(指针)）
     void* 帧;              // 形参帧（各形参按 8 字节槽存放）
@@ -3391,6 +3395,9 @@ typedef struct {
 #endif
     volatile int 已完成;   // 抢占式调度下由工作线程写入、调度线程读取
     int 让出值;
+    void* 栈低;            // GC 根区：协程栈区间
+    void* 栈高;
+    int 栈已登记;
 } 协程对象;
 
 // 阶段10 G11-B：二者改为线程局部——抢占式调度让每个任务跑在自己的 OS 线程上，
@@ -3407,11 +3414,32 @@ static 日月线程局部 int 协程宿主就绪 = 0;
 #endif
 
 #ifdef _WIN32
+// 读取当前纤程的栈界（gs:0x10 = StackLimit, gs:0x08 = StackBase），登记为 GC 根区。
+// SwitchToFiber 会切换 TIB 的栈界，故只在纤程上执行时取值才准确。
+static void 协程记录栈界(协程对象* 协) {
+    void* 低 = NULL;
+    void* 高 = NULL;
+    __asm__ volatile("movq %%gs:0x10, %0" : "=r"(低));
+    __asm__ volatile("movq %%gs:0x08, %0" : "=r"(高));
+    if (!低 || !高 || (char*)高 <= (char*)低) return;
+    if (协->栈已登记 && 协->栈低 == 低) return;
+    if (协->栈已登记) 注销GC根区(协->栈低);
+    协->栈低 = 低;
+    协->栈高 = 高;
+    协->栈已登记 = 1;
+    注册GC根区(低, (size_t)((char*)高 - (char*)低));
+}
+
 static void 协程入口包装(void* 参数) {
     协程对象* 协 = (协程对象*)参数;
     当前协程 = 协;
+    协程记录栈界(协);
     协->入口(协->帧);
     协->已完成 = 1;
+    if (协->栈已登记) {
+        注销GC根区(协->栈低);
+        协->栈已登记 = 0;
+    }
     SwitchToFiber(协程宿主纤程);
 }
 
@@ -3429,6 +3457,8 @@ void* 创建协程对象(void* 入口, void* 帧) {
 
 void 协程让出(int 值) {
     if (!当前协程) return;
+    // 悬挂前登记本纤程栈界（此后可能切回宿主，GC 仍要能扫到协程栈上的活对象）
+    协程记录栈界(当前协程);
     当前协程->让出值 = 值;
     // 阶段10 G11-B：抢占式调度的任务跑在独立 OS 线程上（本线程无宿主纤程），
     // 此时「让出」解释为让出 CPU 时间片；协作式纤程模式下仍切回宿主纤程。
@@ -3457,6 +3487,10 @@ static void 协程入口包装(void) {
     协程对象* 协 = 当前协程;
     协->入口(协->帧);
     协->已完成 = 1;
+    if (协->栈已登记) {
+        注销GC根区(协->栈低);
+        协->栈已登记 = 0;
+    }
     swapcontext(&协->上下文, &协程宿主上下文);   /* 结束后把控制权交还恢复者 */
 }
 
@@ -3474,6 +3508,11 @@ void* 创建协程对象(void* 入口, void* 帧) {
     协->上下文.uc_stack.ss_size = 协程栈字节;
     协->上下文.uc_link = NULL;
     makecontext(&协->上下文, 协程入口包装, 0);
+    // GC 根集：私有栈区间在创建时即已知，直接登记
+    协->栈低 = 协->栈;
+    协->栈高 = (char*)协->栈 + 协程栈字节;
+    协->栈已登记 = 1;
+    注册GC根区(协->栈低, (size_t)协程栈字节);
     return 协;
 }
 
@@ -4268,21 +4307,98 @@ int 等待IO完成(int 任务ID) {
  *     阈值默认 100，可由 `(N)设置GC阈值` 或 环境变量 日月GC阈值=N 覆盖。
  *  7. 回收信息写 stderr，不污染标准输出。
  * ========================================================================== */
+// 种类：0 = 不透明（只释放本体）、1 = 整数动态数组、2 = 字符串动态数组。
+// 标记阶段按种类决定是否扫描对象内部缓冲，避免把 int 元素误当指针。
 typedef struct GC条目 {
     void* 指针;
     void (*析构)(void*);
+    int 种类;
 } GC条目;
 
 static GC条目* GC对象表 = NULL;
 static unsigned char* GC标记表 = NULL;
 static int GC对象数量 = 0;
 static int GC容量 = 0;
+// 指针 → 对象表下标 的开放寻址哈希（0 = 空槽，SIZE_MAX = 墓碑，其余 = 下标 + 1）。
+// 标记阶段每扫一个栈字都要查一次对象表，线性查找会让一次回收退化为 O(栈字数 × 对象数)，
+// 自举编译器（数百全局根 + 上万对象）会因此卡死；故用哈希把每次查询降到均摊 O(1)。
+static size_t* GC索引表 = NULL;
+static size_t GC索引容量 = 0;
+static size_t GC索引墓碑数 = 0;
 static int GC启用 = 0;
 static int GC阈值 = 100;  // 登记数达到阈值即触发一次回收
 static int GC惰性已查 = 0;
 static char* GC栈基址 = NULL;
 
+// 根区：全局变量区 / 协程栈等「不在当前栈上但含堆指针」的存储。
+// 由代码生成器在入口处登记（全局变量），协程在创建/切换时登记。
+typedef struct GC根区 {
+    void* 起;
+    size_t 字节;
+} GC根区;
+
+static GC根区* GC根表 = NULL;
+static int GC根数量 = 0;
+static int GC根容量 = 0;
+
 void 执行GC(void);  // 前向声明
+
+// 环境变量读取：Windows 上 getenv 按 ANSI 代码页解释窄名，中文名（日月GC/日月GC阈值）
+// 无法匹配 Unicode 环境块，故显式按 UTF-8 → UTF-16 查询；POSIX 直接用 getenv。
+// 返回值由调用方 free（仅在启动时调用一两次，不影响热路径）。
+static char* GC读环境变量(const char* 名) {
+#ifdef _WIN32
+    int 宽名长 = MultiByteToWideChar(CP_UTF8, 0, 名, -1, NULL, 0);
+    if (宽名长 <= 0) return NULL;
+    wchar_t 宽名[128];
+    if (宽名长 > (int)(sizeof(宽名) / sizeof(宽名[0]))) return NULL;
+    if (MultiByteToWideChar(CP_UTF8, 0, 名, -1, 宽名, 宽名长) <= 0) return NULL;
+    DWORD 宽值长 = GetEnvironmentVariableW(宽名, NULL, 0);
+    if (宽值长 == 0) return NULL;
+    wchar_t* 宽值 = (wchar_t*)malloc((size_t)宽值长 * sizeof(wchar_t));
+    if (!宽值) return NULL;
+    DWORD 实长 = GetEnvironmentVariableW(宽名, 宽值, 宽值长);
+    if (实长 == 0 || 实长 >= 宽值长) { free(宽值); return NULL; }
+    int 窄值长 = WideCharToMultiByte(CP_UTF8, 0, 宽值, -1, NULL, 0, NULL, NULL);
+    if (窄值长 <= 0) { free(宽值); return NULL; }
+    char* 窄值 = (char*)malloc((size_t)窄值长);
+    if (!窄值) { free(宽值); return NULL; }
+    WideCharToMultiByte(CP_UTF8, 0, 宽值, -1, 窄值, 窄值长, NULL, NULL);
+    free(宽值);
+    return 窄值;
+#else
+    const char* 值 = getenv(名);
+    if (!值 || !值[0]) return NULL;
+    return strdup(值);
+#endif
+}
+
+// 登记根区（可重复调用；重复登记同一地址不会出问题，只是重复扫描）
+void 注册GC根区(void* 起, size_t 字节) {
+    if (!起 || 字节 == 0) return;
+    if (GC根数量 >= GC根容量) {
+        int 新容量 = GC根容量 > 0 ? GC根容量 * 2 : 16;
+        GC根区* 新表 = (GC根区*)realloc(GC根表, (size_t)新容量 * sizeof(GC根区));
+        if (!新表) return;
+        GC根表 = 新表;
+        GC根容量 = 新容量;
+    }
+    GC根表[GC根数量].起 = 起;
+    GC根表[GC根数量].字节 = 字节;
+    GC根数量++;
+}
+
+// 注销根区（协程结束/栈释放前调用）：按起始地址匹配，未登记则无操作
+void 注销GC根区(void* 起) {
+    if (!起 || GC根数量 == 0) return;
+    for (int i = 0; i < GC根数量; i++) {
+        if (GC根表[i].起 == 起) {
+            GC根表[i] = GC根表[GC根数量 - 1];
+            GC根数量--;
+            return;
+        }
+    }
+}
 
 static int GC确保容量(int 需要) {
     if (需要 <= GC容量) return 1;
@@ -4298,16 +4414,115 @@ static int GC确保容量(int 需要) {
     return 1;
 }
 
+// ---- 对象表哈希索引（标记阶段的 O(1) 指针查找） ----
+#define GC索引墓碑标记 ((size_t)-1)
+
+static unsigned long long GC指针哈希(void* 指针) {
+    unsigned long long x = (unsigned long long)(size_t)指针;
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccdULL;
+    x ^= x >> 33;
+    x *= 0xc4ceb9fe1a85ec53ULL;
+    x ^= x >> 33;
+    return x;
+}
+
+static void GC索引放置(size_t* 表, size_t 容量, void* 指针, int 下标) {
+    size_t 位 = (size_t)GC指针哈希(指针) & (容量 - 1);
+    while (表[位] != 0 && 表[位] != GC索引墓碑标记) 位 = (位 + 1) & (容量 - 1);
+    表[位] = (size_t)下标 + 1;
+}
+
+static void GC索引重建(size_t 新容量) {
+    size_t* 新表 = (size_t*)calloc(新容量, sizeof(size_t));
+    if (!新表) return;
+    for (int i = 0; i < GC对象数量; i++) GC索引放置(新表, 新容量, GC对象表[i].指针, i);
+    free(GC索引表);
+    GC索引表 = 新表;
+    GC索引容量 = 新容量;
+    GC索引墓碑数 = 0;
+}
+
+static void GC索引确保容量(void) {
+    if (GC索引容量 == 0) { GC索引重建(1024); return; }
+    if ((size_t)(GC对象数量 + (int)GC索引墓碑数) * 4 >= GC索引容量 * 3) {
+        size_t 新容量 = 1024;
+        while (新容量 < (size_t)(GC对象数量 + 1) * 4) 新容量 <<= 1;
+        GC索引重建(新容量);
+    }
+}
+
+static void GC索引添加(void* 指针, int 下标) {
+    GC索引确保容量();
+    if (!GC索引表) return;
+    GC索引放置(GC索引表, GC索引容量, 指针, 下标);
+}
+
+// 查下标（未登记 → -1）
+static int GC索引查找(void* 指针) {
+    if (!GC索引表 || GC索引容量 == 0) return -1;
+    size_t 位 = (size_t)GC指针哈希(指针) & (GC索引容量 - 1);
+    for (size_t 步 = 0; 步 < GC索引容量; 步++) {
+        size_t 槽 = GC索引表[位];
+        if (槽 == 0) return -1;
+        if (槽 != GC索引墓碑标记 && (size_t)(槽 - 1) < (size_t)GC对象数量 &&
+            GC对象表[槽 - 1].指针 == 指针) {
+            return (int)(槽 - 1);
+        }
+        位 = (位 + 1) & (GC索引容量 - 1);
+    }
+    return -1;
+}
+
+static void GC索引删除(void* 指针) {
+    if (!GC索引表 || GC索引容量 == 0) return;
+    size_t 位 = (size_t)GC指针哈希(指针) & (GC索引容量 - 1);
+    for (size_t 步 = 0; 步 < GC索引容量; 步++) {
+        size_t 槽 = GC索引表[位];
+        if (槽 == 0) return;
+        if (槽 != GC索引墓碑标记 && (size_t)(槽 - 1) < (size_t)GC对象数量 &&
+            GC对象表[槽 - 1].指针 == 指针) {
+            GC索引表[位] = GC索引墓碑标记;
+            GC索引墓碑数++;
+            return;
+        }
+        位 = (位 + 1) & (GC索引容量 - 1);
+    }
+}
+
+// 从对象表移除下标 i（swap-remove）并同步哈希索引。
+static void GC移除条目(int i) {
+    int 末 = GC对象数量 - 1;
+    GC索引删除(GC对象表[i].指针);
+    if (i != 末) {
+        void* 移动 = GC对象表[末].指针;
+        // 被搬移对象的索引槽仍指向「末」，此刻 末 == 对象数量 - 1，仍可安全定位。
+        GC索引删除(移动);
+        GC对象表[i] = GC对象表[末];
+        GC标记表[i] = GC标记表[末];
+        GC对象数量 = 末;
+        GC索引添加(移动, i);
+    } else {
+        GC对象数量 = 末;
+    }
+}
+
 // 环境变量只在首次登记时读一次（默认关闭，不影响既有默认路径）
 static void GC惰性初始化(void) {
     if (GC惰性已查) return;
     GC惰性已查 = 1;
-    const char* 环境开关 = getenv("日月GC");
-    if (环境开关 && 环境开关[0] != '\0' && strcmp(环境开关, "0") != 0) GC启用 = 1;
-    const char* 阈值文本 = getenv("日月GC阈值");
-    if (阈值文本 && 阈值文本[0] != '\0') {
-        int 值 = atoi(阈值文本);
-        if (值 > 0) GC阈值 = 值;
+    char* 环境开关 = GC读环境变量("日月GC");
+    if (环境开关) {
+        if (环境开关[0] != '\0' && strcmp(环境开关, "0") != 0) GC启用 = 1;
+        free(环境开关);
+    }
+    char* 阈值文本 = GC读环境变量("日月GC阈值");
+    if (阈值文本) {
+        if (阈值文本[0] != '\0') {
+            int 值 = atoi(阈值文本);
+            if (值 > 0) GC阈值 = 值;
+        }
+        free(阈值文本);
     }
 }
 
@@ -4343,14 +4558,16 @@ static void GC记录初始栈顶(void) {
     GC栈基址 = GC当前线程栈顶();
 }
 
-static void GC登记容器(void* 对象, void (*析构)(void*)) {
+static void GC登记容器(void* 对象, void (*析构)(void*), int 种类) {
     if (!对象) return;
     GC惰性初始化();
     if (!GC启用) return;  // 默认关闭：不登记、不回收
     if (!GC确保容量(GC对象数量 + 1)) return;
     GC对象表[GC对象数量].指针 = 对象;
     GC对象表[GC对象数量].析构 = 析构;
+    GC对象表[GC对象数量].种类 = 种类;
     GC标记表[GC对象数量] = 0;
+    GC索引添加(对象, GC对象数量);
     GC对象数量++;
     if (GC对象数量 >= GC阈值) {
         执行GC();
@@ -4358,30 +4575,24 @@ static void GC登记容器(void* 对象, void (*析构)(void*)) {
 }
 
 void 注册GC对象(void* 对象) {
-    GC登记容器(对象, NULL);
+    GC登记容器(对象, NULL, 0);
 }
 
 // 注销（显式释放前调用）：对象不在表内则无操作
 void 注销GC对象(void* 对象) {
     if (!对象 || GC对象数量 == 0) return;
-    for (int i = 0; i < GC对象数量; i++) {
-        if (GC对象表[i].指针 == 对象) {
-            GC对象表[i] = GC对象表[GC对象数量 - 1];
-            GC标记表[i] = GC标记表[GC对象数量 - 1];
-            GC对象数量--;
-            return;
-        }
-    }
+    int 下标 = GC索引查找(对象);
+    if (下标 >= 0) GC移除条目(下标);
 }
 
-static void GC标记候选(void* 候选) {
-    if (!候选) return;
-    for (int i = 0; i < GC对象数量; i++) {
-        if (GC对象表[i].指针 == 候选) {
-            if (GC标记表[i] == 0) GC标记表[i] = 1;
-            return;
-        }
+static int GC标记候选(void* 候选) {
+    if (!候选) return 0;
+    int 下标 = GC索引查找(候选);
+    if (下标 >= 0 && GC标记表[下标] == 0) {
+        GC标记表[下标] = 1;
+        return 1;
     }
+    return 0;
 }
 
 void 标记对象(void* 对象) {
@@ -4430,6 +4641,28 @@ void 执行GC() {
     GC扫描区间(栈低界, 栈顶);
     GC扫描区间((const char*)&寄存器快照,
                (const char*)&寄存器快照 + sizeof(寄存器快照));
+    // 根区：全局变量 / 协程栈（不在当前栈上，但含堆指针）
+    for (int r = 0; r < GC根数量; r++) {
+        const char* 区起 = (const char*)GC根表[r].起;
+        GC扫描区间(区起, 区起 + GC根表[r].字节);
+    }
+
+    // 容器内部引用：已标记对象的内层缓冲可能还持有其它堆对象。
+    // 仅扫描「指针元素」种类（字符串动态数组）；整数数组的元素是 int，不可能承载
+    // 8 字节堆指针，扫描只会引入误保留，故跳过。反复迭代到不再新增标记。
+    int 有新标记 = 1;
+    while (有新标记) {
+        有新标记 = 0;
+        for (int i = 0; i < GC对象数量; i++) {
+            if (GC标记表[i] == 0) continue;
+            if (GC对象表[i].种类 != 2) continue;
+            动态字符串数组* arr = (动态字符串数组*)GC对象表[i].指针;
+            if (!arr || !arr->数据) continue;
+            for (int k = 0; k < arr->数组大小; k++) {
+                if (GC标记候选((void*)arr->数据[k])) 有新标记 = 1;
+            }
+        }
+    }
 
     // 清除阶段：释放未标记的对象（先跑析构，再释放对象本体）
     int 清除数量 = 0;
@@ -4437,14 +4670,13 @@ void 执行GC() {
         if (GC标记表[i] == 0) {
             if (GC对象表[i].析构) GC对象表[i].析构(GC对象表[i].指针);
             free(GC对象表[i].指针);
-            GC对象表[i] = GC对象表[GC对象数量 - 1];
-            GC标记表[i] = GC标记表[GC对象数量 - 1];
-            GC对象数量--;
+            GC移除条目(i);
             清除数量++;
         }
     }
     if (清除数量 > 0) {
-        fprintf(stderr, "[GC] 清除了 %d 个对象, 剩余 %d\n", 清除数量, GC对象数量);
+        fprintf(stderr, "[GC] 扫描根区 %d 个, 存活 %d 个, 回收 %d 个\n",
+                GC根数量, GC对象数量, 清除数量);
     }
 }
 
@@ -4468,7 +4700,12 @@ static void GC析构动态数组(void* 对象) {
 
 static void GC析构动态字符串数组(void* 对象) {
     动态字符串数组* arr = (动态字符串数组*)对象;
-    if (arr && arr->数据) free(arr->数据);
+    if (!arr || !arr->数据) return;
+    // 元素由 strdup 持有，随容器一并回收，避免只回收外壳而泄漏字符串
+    for (int i = 0; i < arr->数组大小; i++) {
+        free((void*)arr->数据[i]);
+    }
+    free(arr->数据);
 }
 
 /* ============================================================================
