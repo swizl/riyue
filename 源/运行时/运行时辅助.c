@@ -1209,10 +1209,14 @@ int 打开文件读写(const char* 路径) {
 }
 
 // 从当前位置读入 字节 个字节；返回实际读到的字节数，失败返回 -1。
+// R6：读到 0 可能是正常 EOF，也可能是读错误（句柄失效 / IO 故障）；后者必须返回 -1，
+// 否则调用方会把「读失败」当成「文件已结束」而静默接受半截数据。
 int 读块(int 句柄, void* 缓冲, int 字节) {
     FILE* 文件 = 取二进制文件(句柄);
     if (!文件 || 缓冲 == NULL || 字节 <= 0) return -1;
-    return (int)fread(缓冲, 1, (size_t)字节, 文件);
+    size_t 读入 = fread(缓冲, 1, (size_t)字节, 文件);
+    if (读入 < (size_t)字节 && ferror(文件)) return -1;
+    return (int)读入;
 }
 
 // 从当前位置写入 字节 个字节；返回实际写入的字节数，失败返回 -1。
@@ -1672,6 +1676,18 @@ int 删除目录(const char* 路径) {
 #endif
 }
 
+// R6：流到流复制。读完必须判 ferror——否则读错误会静默产出半截目标文件。
+// 返回 0 成功，-1 失败（读错误 / 写短 / 写错误）。
+static int 从流复制到流(FILE* 源文件, FILE* 目标文件) {
+    char 缓冲区[4096];
+    size_t 读取大小;
+    while ((读取大小 = fread(缓冲区, 1, sizeof(缓冲区), 源文件)) > 0) {
+        if (fwrite(缓冲区, 1, 读取大小, 目标文件) != 读取大小) return -1;
+    }
+    if (ferror(源文件) || ferror(目标文件)) return -1;
+    return 0;
+}
+
 // 复制文件
 int 复制文件(const char* 源路径, const char* 目标路径) {
     FILE* 源文件 = UTF8打开文件(源路径, "rb");
@@ -1683,15 +1699,14 @@ int 复制文件(const char* 源路径, const char* 目标路径) {
         return -1;
     }
     
-    char 缓冲区[4096];
-    size_t 读取大小;
-    
-    while ((读取大小 = fread(缓冲区, 1, sizeof(缓冲区), 源文件)) > 0) {
-        fwrite(缓冲区, 1, 读取大小, 目标文件);
-    }
-    
+    int 结果 = 从流复制到流(源文件, 目标文件);
     fclose(源文件);
     fclose(目标文件);
+    if (结果 != 0) {
+        // 失败时删除半截目标，避免调用方把残缺文件当完整副本
+        remove(目标路径);
+        return -1;
+    }
     return 0;
 }
 
@@ -3806,6 +3821,21 @@ void 日月_抛出(long long 值) {
 // HTTP GET 支持（简化版，使用系统命令）
 static char http缓冲区[65536];
 
+// R6：把流内容读到固定缓冲（以 '\0' 结尾）。读到 0 既可能是 EOF 也可能是读错误，
+// 后者返回 (size_t)-1，调用方须丢弃缓冲内容（不能把半截响应当完整）。
+static size_t 从流读取到缓冲(FILE* fp, char* 缓冲, size_t 容量) {
+    if (容量 == 0) return (size_t)-1;
+    size_t 总读取 = 0;
+    while (总读取 < 容量 - 1) {
+        size_t 读取 = fread(缓冲 + 总读取, 1, 容量 - 1 - 总读取, fp);
+        if (读取 == 0) break;
+        总读取 += 读取;
+    }
+    if (ferror(fp)) return (size_t)-1;
+    缓冲[总读取] = '\0';
+    return 总读取;
+}
+
 const char* HTTP获取(const char* url) {
     char 命令[1024];
     登记静态缓冲(http缓冲区);
@@ -3819,14 +3849,12 @@ const char* HTTP获取(const char* url) {
         http缓冲区[0] = '\0';
         return http缓冲区;
     }
-    size_t 总读取 = 0;
-    while (总读取 < sizeof(http缓冲区) - 1) {
-        size_t 读取 = fread(http缓冲区 + 总读取, 1, sizeof(http缓冲区) - 1 - 总读取, fp);
-        if (读取 == 0) break;
-        总读取 += 读取;
-    }
-    http缓冲区[总读取] = '\0';
+    size_t 读取结果 = 从流读取到缓冲(fp, http缓冲区, sizeof(http缓冲区));
     pclose(fp);
+    if (读取结果 == (size_t)-1) {
+        // 读错误：返回空串（可见失败），而不是半截响应
+        http缓冲区[0] = '\0';
+    }
     return http缓冲区;
 }
 
