@@ -569,6 +569,31 @@ CASE_NO=0
 
 mkdir -p 阶段
 : > "$LOG"
+
+# R11 并发自锁：同一时刻只允许一个回归实例。两份 LLVM 工具链并发压提交内存会触发
+# MSYS2 fork 半残乃至整机 bugcheck，故用 mkdir 的原子性做互斥锁；持有者 PID 失活
+# （kill -0 失败）视为上次异常退出，自动清理后接管。
+LOCK=阶段/.运行锁
+if [ -d "$LOCK" ]; then
+    OWNER=$(cat "$LOCK/pid" 2>/dev/null | tr -dc '0-9')
+    if [ -n "$OWNER" ] && kill -0 "$OWNER" 2>/dev/null; then
+        echo "ABORT: 已有回归在运行（PID $OWNER，锁 $LOCK）；禁止并发编译"
+        exit 3
+    fi
+    rm -f "$LOCK/pid"
+    rmdir "$LOCK" 2>/dev/null
+fi
+if ! mkdir "$LOCK" 2>/dev/null; then
+    echo "ABORT: 无法获取运行锁 $LOCK（可能有另一实例刚启动）"
+    exit 3
+fi
+echo "$$" > "$LOCK/pid"
+释放锁() {
+    rm -f "$LOCK/pid"
+    rmdir "$LOCK" 2>/dev/null
+}
+trap 释放锁 EXIT INT TERM
+
 # 跑前清场 + 提交内存预检：避免上一轮残留的 日月/out_t 占着文件锁与提交内存；
 # 提交内存不足时宁可不开跑，也不要让 MSYS2 fork 失败把整机拖垮。
 if ! 守卫; then
