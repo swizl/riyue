@@ -2,6 +2,35 @@
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Set-Location D:\src\riyue\riyue
 $env:PATH = 'D:\src\riyue\llvm\llvm-build\bin;C:\tools\msys64\mingw64\bin;C:\tools\msys64\usr\bin;' + $env:PATH
+# R14 并发自锁：与 run_tests.sh 共用 阶段/.运行锁（mkdir 原子性做互斥）。两份 LLVM
+# 工具链并发压提交内存会触发 MSYS2 fork 半残乃至整机 bugcheck；持有者 PID 失活视为
+# 上次异常退出，自动清理后接管。
+New-Item -ItemType Directory -Force -Path '阶段' | Out-Null
+$lock = Join-Path (Get-Location).Path '阶段\.运行锁'
+$pidFile = Join-Path $lock 'pid'
+if (Test-Path $lock) {
+  $owner = 0
+  if (Test-Path $pidFile) {
+    $ownerRaw = (Get-Content $pidFile -Raw) -replace '\D', ''
+    if ($ownerRaw -ne '') { $owner = [int]$ownerRaw }
+  }
+  if ($owner -gt 0 -and (Get-Process -Id $owner -ErrorAction SilentlyContinue)) {
+    Write-Host ("ABORT: 已有回归在运行（PID " + $owner + "，锁 阶段/.运行锁）；禁止并发编译")
+    exit 3
+  }
+  Remove-Item $pidFile -ErrorAction SilentlyContinue
+  Remove-Item $lock -ErrorAction SilentlyContinue
+}
+try { New-Item -ItemType Directory -Path $lock -ErrorAction Stop | Out-Null }
+catch {
+  Write-Host 'ABORT: 无法获取运行锁 阶段/.运行锁（可能有另一实例刚启动）'
+  exit 3
+}
+$PID | Out-File -FilePath $pidFile -Encoding ascii -NoNewline
+function 释放锁 {
+  Remove-Item $pidFile -ErrorAction SilentlyContinue
+  Remove-Item $lock -ErrorAction SilentlyContinue
+}
 $pass = 0; $fail = 0; $fails = @()
 $minPass = 203
 $heart = [char]0x5fc3
@@ -82,7 +111,9 @@ Write-Host ("=== Pass: " + $pass + "  Fail: " + $fail + " ===")
 if ($fails.Count -gt 0) { Write-Host ('Failed: ' + ($fails -join ' ')) }
 if ($fail -eq 0 -and $pass -ge $minPass) {
   Write-Host ("门禁: 通过 (Pass=" + $pass + " >= " + $minPass + ", Fail=0)")
+  释放锁
   exit 0
 }
 Write-Host ("门禁: 未通过 (Pass=" + $pass + ", Fail=" + $fail + "；要求 Pass>=" + $minPass + " 且 Fail=0)")
+释放锁
 exit 1
