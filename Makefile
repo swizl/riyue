@@ -53,7 +53,16 @@ LDLLD = -fuse-ld=lld
 运行时_SRC = 源/运行时/运行时辅助.c
 
 ALL_CXX_SRC = $(前端_SRC) $(后端_SRC) $(虚拟机_SRC) 源/主程序.cpp
-ALL_OBJ = $(ALL_CXX_SRC:.cpp=.o) $(运行时_SRC:.c=.o)
+
+# 构建中间产物统一落到 构建/obj/，并按源码路径镜像分目录存放：
+#   - 避免与源码树混放、clean 时误删源文件；
+#   - 不同目录的同名 .cpp（如 测试/ 与 源/）不再撞同一个 .o 名。
+# 例外：运行时辅助.o 是**随编译器分发**的运行时归档，代码生成器按
+#   `源/运行时/运行时辅助.o`（可执行文件旁 / 当前目录）查找并链入，
+#   故它必须留在原位，不能挪进 构建/obj。
+OBJ_DIR = 构建/obj
+运行时_OBJ = 源/运行时/运行时辅助.o
+ALL_OBJ = $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(ALL_CXX_SRC)) $(运行时_OBJ)
 
 # S4.6 路线2 构建链重排：
 #   引导.exe = 宿主 C++ 编译器（仅作引导种子）
@@ -78,18 +87,20 @@ $(TARGET): $(ALL_OBJ)
 	$(自举环境) \
 	./$(TARGET) 自举/主入口.心 日月.exe
 
-%.o: %.cpp
+$(OBJ_DIR)/%.o: %.cpp
+	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-%.o: %.c
+$(OBJ_DIR)/测试/%.o: 测试/%.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -I源 -c $< -o $@
+
+$(运行时_OBJ): $(运行时_SRC)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # 单元测试
 测试_SRC = 测试/单元测试.cpp
-测试_OBJ = $(测试_SRC:.cpp=.o) $(前端_SRC:.cpp=.o) $(后端_SRC:.cpp=.o)
-
-测试/%.o: 测试/%.cpp
-	$(CXX) $(CXXFLAGS) -I源 -c $< -o $@
+测试_OBJ = $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(测试_SRC) $(前端_SRC) $(后端_SRC))
 
 单元测试.exe: $(测试_OBJ)
 	$(CXX) $(CXXFLAGS) $(LDLLD) -I源 -o $@ $^ $(LDFLAGS)
@@ -119,7 +130,8 @@ $(TARGET): $(ALL_OBJ)
 	bash 不动点验证.sh
 
 clean:
-	rm -f $(ALL_OBJ) $(测试_OBJ) $(ALL_OBJ:.o=.d) $(测试_OBJ:.o=.d) $(TARGET) 日月.exe 单元测试.exe out_t.* out2.*
+	rm -rf "$(OBJ_DIR)"
+	rm -f $(运行时_OBJ) $(运行时_OBJ:.o=.d) $(TARGET) 日月.exe 单元测试.exe out_t.* out2.*
 
 # 从文法重新生成自举解析器（改动 工具/peg/*.心 或 工具/日月/日月.文法 后必须执行一次；
 # 该再生成无自动依赖，故独立成目标以免遗漏）。
