@@ -292,7 +292,7 @@ elif [ -z "$NODE" ]; then
 else
     printf '%s\n' \
         'const fs=require("node:fs"); const {WASI}=require("node:wasi");' \
-        'const w=new WASI({version:"preview1",args:[],env:{}});' \
+        'const w=new WASI({version:"preview1",args:[],env:{},preopens:{".":process.cwd()}});' \
         'const m=new WebAssembly.Module(fs.readFileSync(process.argv[2]));' \
         'w.start(new WebAssembly.Instance(m,w.getImportObject()));' \
         > "$WORK/跑wasi.js"
@@ -307,20 +307,44 @@ else
     fi
 fi
 
-# R10 10D：WASI 子集只支持 fd_write / proc_exit。程序使用文件（未支持的
-# WASI 调用）时必须在编译期（链接阶段）报 C008 并非零退出，不得产出 .wasm
-# 留待运行时 trap；诊断需点名「fd_write / proc_exit」子集。
-printf '%s\n' '函数 主程序 { ("示例/定宽测试.心")读取文件 = 内容; ("读了")打印; }' > "$WORK/wasi文件.心"
+# R10 10D：WASI 命令模块链入交叉运行时，文件读写/存在/长度等已由
+# wasi_snapshot_preview1 支持，必须在编译期产出可运行 .wasm；仅子集之外
+# 的能力（如获取当前目录 / 目录遍历 / 网络 / 线程）才报 C008 且不产 .wasm。
+printf 'WASI读\n' > "$WORK/wasi数据.txt"
+printf '%s\n' "函数 主程序 { (\"$WORK/wasi数据.txt\")读取文件 = 内容; (内容)打印; }" > "$WORK/wasi文件.心"
 rm -f "$WORK/wasi文件.wasm"
 got=$(timeout $TMO ./日月.exe --目标=wasm32-wasip1 "$WORK/wasi文件.心" "$WORK/wasi文件.wasm" 2>&1)
 rc=$?
-if [ "$rc" -ne 0 ] && [ ! -f "$WORK/wasi文件.wasm" ] \
-   && echo "$got" | grep -q '错误\[C008\]' \
-   && echo "$got" | grep -q 'fd_write'; then
-    echo "OK: WASI 未支持调用（读取文件 → C008，不产 .wasm）"
+if [ "$rc" -ne 0 ] || [ ! -s "$WORK/wasi文件.wasm" ]; then
+    echo "FAIL: WASI 文件读取产物（退出码 $rc，未产出 .wasm）"
+    echo "    实际输出: $(echo "$got" | sed 's/\r//' | tail -3 | tr '\n' ' ')"
+    FAIL=$((FAIL + 1))
+elif [ -z "$NODE" ]; then
+    echo "OK: WASI 文件读取产物（已产出；无 node，跳过运行验证）"
     PASS=$((PASS + 1))
 else
-    echo "FAIL: WASI 未支持调用（退出码 $rc，产物或诊断不符）"
+    got=$(timeout $TMO "$NODE" "$WORK/跑wasi.js" "$WORK/wasi文件.wasm" 2>/dev/null | tr -d '\r')
+    if echo "$got" | grep -q 'WASI读'; then
+        echo "OK: WASI 文件读取可运行（Node WASI 输出「WASI读」）"
+        PASS=$((PASS + 1))
+    else
+        echo "FAIL: WASI 文件读取运行输出不符（实际: $(echo "$got" | head -3 | tr '\n' ' ')）"
+        FAIL=$((FAIL + 1))
+    fi
+fi
+
+# 子集之外调用（获取当前目录）必须在编译期（链接阶段）报 C008 并非零退出，
+# 不得产出 .wasm 留待运行时 trap。
+printf '%s\n' '函数 主程序 { ()获取当前目录 = 目录; (目录)打印; }' > "$WORK/wasi未支持.心"
+rm -f "$WORK/wasi未支持.wasm"
+got=$(timeout $TMO ./日月.exe --目标=wasm32-wasip1 "$WORK/wasi未支持.心" "$WORK/wasi未支持.wasm" 2>&1)
+rc=$?
+if [ "$rc" -ne 0 ] && [ ! -f "$WORK/wasi未支持.wasm" ] \
+   && echo "$got" | grep -q '错误\[C008\]'; then
+    echo "OK: WASI 子集外调用（获取当前目录 → C008，不产 .wasm）"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL: WASI 子集外调用（退出码 $rc，产物或诊断不符）"
     echo "    实际输出: $(echo "$got" | sed 's/\r//' | tail -3 | tr '\n' ' ')"
     FAIL=$((FAIL + 1))
 fi

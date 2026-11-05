@@ -1128,7 +1128,9 @@ llvm::DISubprogram* 代码生成器::创建函数调试信息(恒常 函数& 函
 
     // 阶段5D/5E/5F：共享库 / 动态库 / WebAssembly 模块均不发射 main 包装
     // （与自举链「动态库不发主程序入口」对齐）。
-    如果 (!共享库 && !动态库 && !网页模块 && !程序.函数列表.empty()) {
+    // WASI 命令模块例外：交叉运行时的 _start 以 main 为语言入口，必须发射 main 包装。
+    真假型 WASI模块 = 网页模块 && 目标三元组覆盖.find("wasi") != 文本::npos;
+    如果 (!共享库 && !动态库 && (!网页模块 || WASI模块) && !程序.函数列表.empty()) {
         LLVM函数* 入口函数 = 空针;
         循环 (恒常 自动& 函数 : 程序.函数列表) {
             如果 (函数->名称 == "主程序") { 入口函数 = 获取模块函数(*模块, 函数->名称); 中断; }
@@ -1867,19 +1869,37 @@ LLVM函数* 代码生成器::确保函数签名(恒常 函数& 函数,
     管理器.run(*模块);
     目标文件流.close();
 
-    // 链接命令与自举链 `.wasm` 分支逐字一致；工具链用绝对目录。
-    文本 链接命令;
+    // 链接命令：`--目标=wasm32-wasip1` 视为 WASI 命令模块，链入交叉运行时并以 _start
+    // 为入口（WASI preview1 的约定）；其余 wasm 目标保持「无入口 + 导出全部」的
+    // 库模块形态，未定义符号留给宿主（与自举链一致）。
+    真假型 是WASI = 目标三元组.str().find("wasi") != 文本::npos;
+    文本 临时运行时名 = "riyue_crt_" + 唯一 + ".o";
 #如果定义 _WIN32
-    链接命令 = "set \"PATH=D:\\src\\riyue\\llvm\\llvm-build\\bin;C:\\tools\\msys64\\mingw64\\bin;%PATH%\" && wasm-ld --no-entry --export-all --allow-undefined " +
-        临时对象名 + " -o " + 临时模块名;
+    恒常 文本 环境前缀 = "set \"PATH=D:\\src\\riyue\\llvm\\llvm-build\\bin;C:\\tools\\msys64\\mingw64\\bin;%PATH%\" && ";
+    恒常 文本 编译器路径 = "clang";
+    恒常 文本 链接器路径 = "wasm-ld";
 #否则
-    // Linux 宿主：wasm-ld 取自 riyue 的 llvm-build-linux（工具链目录()）。
-    链接命令 = 工具链目录() + "wasm-ld --no-entry --export-all --allow-undefined " +
-        临时对象名 + " -o " + 临时模块名;
+    // Linux 宿主：clang / wasm-ld 取自 riyue 的 llvm-build-linux（工具链目录()）。
+    恒常 文本 环境前缀 = "";
+    恒常 文本 编译器路径 = 工具链目录() + "clang";
+    恒常 文本 链接器路径 = 工具链目录() + "wasm-ld";
 #结束
+    文本 链接命令;
+    如果 (是WASI) {
+        链接命令 = 环境前缀 + 编译器路径 + " --target=" + 目标三元组.str() +
+            " -ffreestanding -nostdlibinc -O1 -c \"源/运行时/交叉运行时.c\" -o " + 临时运行时名 +
+            " && " + 链接器路径 + " --entry=_start --export=_start " +
+            临时运行时名 + " " + 临时对象名 + " -o " + 临时模块名;
+    } 否则 {
+        链接命令 = 环境前缀 + 链接器路径 + " --no-entry --export-all --allow-undefined " +
+            临时对象名 + " -o " + 临时模块名;
+    }
     整数型 链接结果 = 执行命令(链接命令);
     std::remove(临时对象名.c_str());
-    如果 (链接结果 != 0) 抛出 运行时异常("链接失败");
+    如果 (是WASI) std::remove(临时运行时名.c_str());
+    如果 (链接结果 != 0) 抛出 运行时异常(是WASI
+        ? "链接失败：WASI 命令模块需要 _start 与交叉运行时；程序若使用交叉子集之外的宿主运行时函数（如目录遍历）则无法链接"
+        : "链接失败");
 
     如果 (!移动编译产物(临时模块名, 输出文件名)) {
         抛出 运行时异常("无法写出 WebAssembly 模块: " + 输出文件名);
