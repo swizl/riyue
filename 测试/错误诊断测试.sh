@@ -37,7 +37,7 @@ check_case() {
     shift 4
 
     rm -f "$out"
-    got=$(timeout $TMO ./日月.exe "$@" "$src" "$out" 2>&1)
+    got=$(timeout $TMO "${COMPILER:-./日月.exe}" "$@" "$src" "$out" 2>&1)
 
     if [ -f "$out" ]; then
         echo "FAIL: $name（编译失败却仍产生产物）"
@@ -291,6 +291,30 @@ else
     echo "FAIL: 不支持的交叉产物（退出码 $rc，诊断未含 sysroot 指引）"
     echo "    实际输出: $(echo "$got" | sed 's/\r//' | tail -3 | tr '\n' ' ')"
     FAIL=$((FAIL + 1))
+fi
+
+# R10 双链收口：--LTO / --PGO / --BOLT 此前只有自举链解析，宿主链把未识别开关
+# 当成输入文件（报「无法打开文件: --BOLT」）。现要求宿主链对三者都给 C014，
+# 对未知开关明确报「未知参数」，且都不产出产物。
+if [ -x ./引导.exe ]; then
+    printf '%s\n' '函数 主程序 { ("x")打印; }' > "$WORK/宿主参数.心"
+    COMPILER=./引导.exe check_case "宿主链 --BOLT" "$WORK/宿主参数.心" C014 宿主BOLT --BOLT
+    COMPILER=./引导.exe check_case "宿主链 --BOLT=profile" "$WORK/宿主参数.心" C014 宿主BOLT配置 "--BOLT=阶段/.错误诊断/p.prof"
+    COMPILER=./引导.exe check_case "宿主链 --LTO" "$WORK/宿主参数.心" C014 宿主LTO --LTO
+    COMPILER=./引导.exe check_case "宿主链 --PGO生成" "$WORK/宿主参数.心" C014 宿主PGO "--PGO生成=阶段/.错误诊断/pgo"
+
+    rm -f "$WORK/宿主未知.ll"
+    got=$(timeout $TMO ./引导.exe --不存在的开关 "$WORK/宿主参数.心" "$WORK/宿主未知.ll" 2>&1)
+    if [ ! -f "$WORK/宿主未知.ll" ] && echo "$got" | grep -q '未知参数: --不存在的开关'; then
+        echo "OK: 宿主链未知参数（明确报错，不产物）"
+        PASS=$((PASS + 1))
+    else
+        echo "FAIL: 宿主链未知参数（未报错或产生产物）"
+        echo "    实际输出: $(echo "$got" | sed 's/\r//' | head -3 | tr '\n' ' ')"
+        FAIL=$((FAIL + 1))
+    fi
+else
+    echo "SKIP: 宿主链参数判例（引导.exe 不存在）"
 fi
 
 echo ""
