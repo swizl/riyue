@@ -247,6 +247,36 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+# R16：宿主链（C++ 前端）深度阀。此前宿主链无阀，且括号分支「先试函数调用、
+# 失败再回溯」导致每层解析两次（2^N）：50 层即挂起，1200 层栈溢出 0xC00000FD。
+# 500 层（语义上限内）必须正常产出可执行文件；1200 层必须快速报 C017、不产产物。
+rm -f "$WORK/宿主深度500.exe"
+got=$(timeout $TMO ./引导.exe "$WORK/合法深嵌套500.心" "$WORK/宿主深度500.exe" 2>&1)
+rc=$?
+if [ "$rc" -eq 0 ] && [ -s "$WORK/宿主深度500.exe" ]; then
+    echo "OK: 宿主链 500 层嵌套（正常产出可执行文件）"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL: 宿主链 500 层嵌套（退出码 $rc，未产出可执行文件）"
+    echo "    实际输出: $(echo "$got" | sed 's/\r//' | head -3 | tr '\n' ' ')"
+    FAIL=$((FAIL + 1))
+fi
+
+rm -f "$WORK/宿主超深.exe"
+got=$(timeout $TMO ./引导.exe "$WORK/超深嵌套.心" "$WORK/宿主超深.exe" 2>&1)
+rc=$?
+if [ "$rc" -ge 124 ]; then
+    echo "FAIL: 宿主链 1200 层嵌套（超时或崩溃退出，退出码 $rc）"
+    FAIL=$((FAIL + 1))
+elif [ "$rc" -ne 0 ] && [ ! -f "$WORK/宿主超深.exe" ] && echo "$got" | grep -q '错误\[C017\].*嵌套过深'; then
+    echo "OK: 宿主链 1200 层嵌套（报 C017，不产产物，未栈溢出）"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL: 宿主链 1200 层嵌套（退出码 $rc，诊断或缺产物不符）"
+    echo "    实际输出: $(echo "$got" | sed 's/\r//' | head -3 | tr '\n' ' ')"
+    FAIL=$((FAIL + 1))
+fi
+
 # 交叉目标闭环（阶段5G 续）：
 #   ① aarch64 Linux 静态 ELF：链入交叉运行时后不得有未定义符号，可执行文件头为 AArch64；
 #   ② wasm32-wasip1：产出 WASI 命令模块，_start 可被 Node WASI 实例化并打印「你好」。
