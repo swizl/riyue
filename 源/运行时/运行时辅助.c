@@ -3898,8 +3898,11 @@ const char* HTTP获取(const char* url) {
 }
 
 // 文件写入
+// 用二进制模式打开：内容按字节原样落盘，不做 Windows 文本模式的 \n→\r\n 转换。
+// 读取侧（读取整文件/读取文件）按文本模式读取，两者配合使 LF 源文件往返字节一致；
+// 同时避免生成物（如 .ll / 重建源码）被悄悄改写成 CRLF。
 int 写入文件(const char* 路径, const char* 内容) {
-    FILE* fp = UTF8打开文件(路径, "w");
+    FILE* fp = UTF8打开文件(路径, "wb");
     if (!fp) return -1;
     fwrite(内容, 1, strlen(内容), fp);
     fclose(fp);
