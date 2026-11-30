@@ -511,6 +511,49 @@ EOF
     return 0
 }
 
+# b7 库驱动发射一致性：直接编译 → 导出 AST 库 → 由库发射，三份 .ll 必须字节一致。
+# 覆盖无导入小样（简单测试/闭包）、多特性语法（新语法全面测试）、含导入（JSON测试）。
+# 依赖 rydb 命令行（D:\src\rydb\构建\命令行.exe）；缺失时跳过，不计入通过数。
+# 临时文件放仓库根（ASCII 路径）：clang 按 ANSI 代码页解释中文目录名会产出乱码目录。
+库发射一致性自测() {
+    RYDB_CLI=/d/src/rydb/构建/命令行.exe
+    if [ ! -f "$RYDB_CLI" ]; then
+        echo "SKIP: 库发射一致性（缺少 $RYDB_CLI）"
+        return 0
+    fi
+    LGS="简单测试 闭包 新语法全面测试 JSON测试"
+    BAD=""
+    I=0
+    for n in $LGS; do
+        I=$((I + 1))
+        f="示例/$n.心"
+        [ -f "$f" ] || continue
+        a="_lg${I}_a.ll"; b="_lg${I}_b.ll"; db="_lg${I}.rydb"
+        rm -f "$a" "$b" "_lg${I}_exp.ll" "$db" "$db".*
+        timeout $TIMEOUT_COMPILE ./日月.exe "$f" "$a" 2>/dev/null 1>/dev/null
+        ra=$?
+        timeout $TIMEOUT_COMPILE ./日月.exe "$f" "_lg${I}_exp.ll" "--导出AST库=$db" 2>/dev/null 1>/dev/null
+        re=$?
+        timeout $TIMEOUT_COMPILE ./日月.exe "$b" "--库发射=$db" 2>/dev/null 1>/dev/null
+        rb=$?
+        if [ $ra -ne 0 ] || [ $re -ne 0 ] || [ $rb -ne 0 ]; then
+            echo "FAIL: 库发射 $n (direct=$ra export=$re emit=$rb)"
+            BAD="$BAD $n(rc)"
+        elif ! cmp -s "$a" "$b"; then
+            echo "FAIL: 库发射 $n (.ll 与直接编译不一致)"
+            BAD="$BAD $n(diff)"
+        fi
+        rm -f "$a" "$b" "_lg${I}_exp.ll" "$db" "$db".*
+    done
+    if [ -z "$BAD" ]; then
+        echo "OK: 库发射一致性（直接编译 = 导出库→库发射：$LGS）"
+        PASS=$((PASS + 1))
+    else
+        FAIL=$((FAIL + 1))
+        FAIL_LIST="$FAIL_LIST 库发射:$BAD"
+    fi
+}
+
 专项自测() {
     # 前置构建：示例/C互操作测试.心 运行期要加载 ./_cinterop.dll，分片模式也必须先
     # 构建，否则该用例必然失败（缺的是依赖，不是用例本身）。
@@ -554,6 +597,7 @@ EOF
         FAIL=$((FAIL + 1))
         FAIL_LIST="$FAIL_LIST LTO/PGO"
     fi
+    库发射一致性自测
 }
 
 运行回归() {
@@ -685,6 +729,8 @@ EOF
     rm -f _clink_add.o _clink_mul.o _clink_sub.o _clink.a
     rm -rf _clink_lib
     rm -rf _pgo_smoke
+    rm -f _lg*_a.ll _lg*_b.ll _lg*_exp.ll
+    rm -f _lg*.rydb _lg*.rydb.*
 
     echo ""
     echo "=== Result ==="
