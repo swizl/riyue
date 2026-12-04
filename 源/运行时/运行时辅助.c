@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <signal.h>
 #include <setjmp.h>
+#include <wchar.h>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -1026,11 +1027,21 @@ int 获取进程标识() {
 }
 
 // 创建子进程（异步）：经平台命令解释器执行 命令，成功后返回子进程标识（>0），失败返回 -1。
-// Windows：`_spawnlp(_P_NOWAIT, ...)` 返回进程句柄（窄接口，供窄 `等待进程` 用）；
+// Windows：`_wspawnlp(_P_NOWAIT, ...)` 返回进程句柄（供窄 `等待进程` 用）；
 // POSIX：`fork` + `sh -c`，返回 pid。
 int 创建进程(const char* 命令) {
 #ifdef _WIN32
-    intptr_t 句柄 = _spawnlp(_P_NOWAIT, "cmd.exe", "cmd.exe", "/c", 命令, (char*)NULL);
+    int 宽长 = MultiByteToWideChar(CP_UTF8, 0, 命令, -1, NULL, 0);
+    if (宽长 <= 0) { return -1; }
+    wchar_t* 宽命令 = (wchar_t*)malloc((size_t)宽长 * sizeof(wchar_t));
+    if (!宽命令) { return -1; }
+    MultiByteToWideChar(CP_UTF8, 0, 命令, -1, 宽命令, 宽长);
+    wchar_t 系统目录[MAX_PATH + 1];
+    if (GetSystemDirectoryW(系统目录, MAX_PATH + 1) == 0) { free(宽命令); return -1; }
+    wchar_t 命令路径[MAX_PATH + 32];
+    if (swprintf(命令路径, MAX_PATH + 32, L"%ls\\cmd.exe", 系统目录) < 0) { free(宽命令); return -1; }
+    intptr_t 句柄 = _wspawnlp(_P_NOWAIT, 命令路径, L"cmd.exe", L"/c", 宽命令, (char*)NULL);
+    free(宽命令);
     if (句柄 == -1) { return -1; }
     return (int)句柄;
 #else
