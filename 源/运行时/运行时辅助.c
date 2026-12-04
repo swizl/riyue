@@ -1400,9 +1400,9 @@ int 目录存在(const char* 路径) {
     int 宽长度 = MultiByteToWideChar(CP_UTF8, 0, 路径, -1, NULL, 0);
     wchar_t* 宽路径 = (wchar_t*)malloc(宽长度 * sizeof(wchar_t));
     MultiByteToWideChar(CP_UTF8, 0, 路径, -1, 宽路径, 宽长度);
-    DWORD 属性 = GetFileAttributesW(宽路径);
+    DWORD 文件属性 = GetFileAttributesW(宽路径);
     free(宽路径);
-    return (属性 != INVALID_FILE_ATTRIBUTES && (属性 & FILE_ATTRIBUTE_DIRECTORY));
+    return (文件属性 != INVALID_FILE_ATTRIBUTES && (文件属性 & FILE_ATTRIBUTE_DIRECTORY));
 #else
     struct stat st;
     if (stat(路径, &st) == 0) {
