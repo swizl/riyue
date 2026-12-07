@@ -15,6 +15,7 @@ out_t.s
 out2*
 
 # 临时文件
+_tmp/
 *.tmp
 test_tmp.ming
 test_full.ming

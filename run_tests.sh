@@ -16,13 +16,30 @@ case "$(uname -s)" in
         C_SHARED_FLAGS="-fPIC"
         ;;
     *)
-        export PATH=/usr/bin:/bin:/mingw64/bin:$PATH
-        export MSYS_NO_PATHCONV=1
         LLVM_BIN=/d/src/riyue/llvm/llvm-build/bin
+        export PATH="$LLVM_BIN:/usr/bin:/bin:/mingw64/bin:$PATH"
+        export MSYS_NO_PATHCONV=1
         RT_LIBS="-lws2_32 -lm"
         OUT_EXE=./out_t.exe
         SELFTEST_EXE=./_rt_selftest.exe
         C_SHARED_FLAGS=""
+        # 原生 clang 只认 Windows 风格路径：把 TMP/TEMP 指到仓库根下的 ASCII 临时目录。
+        # rysys 环境没有 cygpath，用 pwd -W 取 Windows 形式路径。
+        mkdir -p _tmp
+        export TMP="$(cd _tmp && pwd -W)"
+        export TEMP="$TMP"
+        export TMPDIR="$PWD/_tmp"
+        # rysys 映射的 /usr/bin/timeout 属于 Cygwin，跨这一跳会剥掉 TMP/TEMP/TMPDIR/
+        # COMSPEC/OS。保留系统 timeout（自身不派生 sleep），在它内部用 env 显式补回
+        # 这些变量；不要自研 bash 看门狗，rysys 下 kill 无法可靠回收其子进程。
+        timeout() {
+            local secs="$1"; shift
+            /usr/bin/timeout "$secs" /usr/bin/env \
+                "TMP=$TMP" "TEMP=$TEMP" "TMPDIR=$TMPDIR" \
+                "PATH=$PATH" "OS=${OS:-Windows_NT}" \
+                "COMSPEC=${COMSPEC:-C:\\Windows\\System32\\cmd.exe}" \
+                "MSYS_NO_PATHCONV=1" "MSYS2_ARG_CONV_EXCL=*" "$@"
+        }
         ;;
 esac
 
@@ -37,7 +54,7 @@ esac
 #
 # 分片用意：单次风险面从 225 例收缩到 1/N；配合 限流运行.ps1 的 Job Object 硬上限
 # （串行执行时作业上限≈单用例上限），一片里的用例作恶只会拖垮这一片，不会拖垮整机。
-MIN_PASS=226
+MIN_PASS=227
 LOG=阶段/回归.log
 
 # 分片参数（变量名用 ASCII：bash 的变量名不保证支持多字节，函数名可以）
@@ -81,30 +98,20 @@ TIMEOUT_COMPILE=120
 TIMEOUT_RUN=30
 COMPILE_RETRY=2
 
-# 清理编译残留的进程和文件，避免文件锁导致后续编译卡住（Windows 专有；
-# Linux 无文件锁问题，只清产物即可）。
-# 加固：杀进程需要拉起 powershell（约 60MB 提交内存），逐用例调用会在 221 例上
-# 反复放大 fork/提交峰值，曾把整机提交额度打穿并触发 bugcheck 0xEF 重启。
-# 故拆成两层：
-#   清理产物() —— 逐用例调用，只删产物文件（零进程开销）
-#   清理残留() —— 每 MEM_GUARD_EVERY 例 + 失败/超时路径调用，杀进程 + 删产物
+# 清理编译残留的产物，避免文件锁导致后续编译卡住。
+# Windows 不再调用 PowerShell/System32；rysys 的进程枚举在脚本管道里会挂起，
+# 超时回收交给系统 timeout，这里只做零进程开销的字面量产物删除。
 清理产物() {
     rm -f out_t out_t.exe out_t.ll out_t.s out_t.o
 }
 
 清理残留() {
-    if [ "$(uname -s)" != "Linux" ]; then
-        /c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -NonInteractive -Command \
-            "Get-Process -Name '日月','out_t','clang','clang++','ld','llc' -ErrorAction SilentlyContinue | Stop-Process -Force" 2>/dev/null
-    fi
     清理产物
 }
 
 # 提交内存守卫：LLVM 工具链在个别重用例上会短时吃满提交额度，耗尽后 MSYS2 fork
 # 只拷贝一半（0xC000012D / Win32 error 299），关键系统进程被牵连 → bugcheck 0xEF。
 # 每 MEM_GUARD_EVERY 例探一次剩余提交内存：< WARN_MB 提示并喘息，< FLOOR_MB 立即中止。
-# 加固：杀残留与探内存合到同一次 PowerShell 调用——原先每轮起两个约 60MB 的
-# powershell，本身就是额外的提交压力（221 例 × 2 次）。
 MEM_GUARD_EVERY=20
 MEM_WARN_MB=2000
 MEM_FLOOR_MB=800
@@ -115,8 +122,7 @@ CASE_NO=0
         清理产物
         return 0
     fi
-    AVAIL=$(/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -NonInteractive -Command \
-        "Get-Process -Name '日月','out_t','clang','clang++','ld','llc' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; (Get-CimInstance Win32_OperatingSystem).FreeVirtualMemory" 2>/dev/null | tr -dc '0-9')
+    AVAIL=$(/usr/bin/awk '/^MemAvailable:/ {print $2}' /proc/meminfo 2>/dev/null)
     清理产物
     [ -z "$AVAIL" ] && return 0
     AVAIL_MB=$((AVAIL / 1024))
@@ -183,7 +189,8 @@ CASE_NO=0
     if [ $? -ne 0 ]; then
         echo "FAIL: 链接互操作（附加对象/归档构建失败）"
         sed 's/\r//' 阶段/.clink_cmp
-        rm -rf _clink_add.o _clink_mul.o _clink_sub.o _clink.a _clink_lib
+        rm -f _clink_add.o _clink_mul.o _clink_sub.o _clink.a
+        rm -rf _clink_lib
         return 1
     fi
     清理残留
@@ -194,12 +201,14 @@ CASE_NO=0
     if [ $rc -ne 0 ]; then
         echo "FAIL: 链接互操作（编译失败，退出码 $rc）"
         sed 's/\r//' 阶段/.clink_cmp
-        rm -rf _clink_add.o _clink_mul.o _clink_sub.o _clink.a _clink_lib
+        rm -f _clink_add.o _clink_mul.o _clink_sub.o _clink.a
+        rm -rf _clink_lib
         return 1
     fi
     actual=$(timeout $TIMEOUT_RUN $OUT_EXE 2>/dev/null | sed 's/\r//')
     expected=$(cat 示例/C互操作/链接用例.期望)
-    rm -rf _clink_add.o _clink_mul.o _clink_sub.o _clink.a _clink_lib
+    rm -f _clink_add.o _clink_mul.o _clink_sub.o _clink.a
+    rm -rf _clink_lib
     if [ "$actual" != "$expected" ]; then
         echo "FAIL: 链接互操作（输出不匹配）"
         return 1
@@ -293,7 +302,7 @@ CASE_NO=0
         echo "FAIL: 档位（安全档禁令仍产生产物）"
         return 1
     fi
-    if ! grep -q "错误\[C013\]" 阶段/.档位_禁.err; then
+    if ! grep -q -F "错误[C013]" 阶段/.档位_禁.err; then
         echo "FAIL: 档位（安全档禁令未报 C013）"
         sed 's/\r//' 阶段/.档位_禁.err
         return 1
@@ -305,7 +314,7 @@ CASE_NO=0
         sed 's/\r//' 阶段/.档位_免.err
         return 1
     fi
-    if ! grep -q "审计\[C013\]" 阶段/.档位_免.err; then
+    if ! grep -q -F "审计[C013]" 阶段/.档位_免.err; then
         echo "FAIL: 档位（免检未输出审计行）"
         return 1
     fi
@@ -316,7 +325,7 @@ CASE_NO=0
         echo "FAIL: 档位（安全档文件写仍产生产物）"
         return 1
     fi
-    if ! grep -q "错误\[C015\]" 阶段/.档位_写.err; then
+    if ! grep -q -F "错误[C015]" 阶段/.档位_写.err; then
         echo "FAIL: 档位（安全档文件写未报 C015）"
         sed 's/\r//' 阶段/.档位_写.err
         return 1
@@ -328,7 +337,7 @@ CASE_NO=0
         sed 's/\r//' 阶段/.档位_写免.err
         return 1
     fi
-    if ! grep -q "审计\[C015\]" 阶段/.档位_写免.err; then
+    if ! grep -q -F "审计[C015]" 阶段/.档位_写免.err; then
         echo "FAIL: 档位（C015 免检未输出审计行）"
         return 1
     fi
@@ -339,7 +348,7 @@ CASE_NO=0
         echo "FAIL: 档位（安全档联网仍产生产物）"
         return 1
     fi
-    if ! grep -q "错误\[C016\]" 阶段/.档位_网.err; then
+    if ! grep -q -F "错误[C016]" 阶段/.档位_网.err; then
         echo "FAIL: 档位（安全档联网未报 C016）"
         sed 's/\r//' 阶段/.档位_网.err
         return 1
@@ -351,7 +360,7 @@ CASE_NO=0
         sed 's/\r//' 阶段/.档位_网免.err
         return 1
     fi
-    if ! grep -q "审计\[C016\]" 阶段/.档位_网免.err; then
+    if ! grep -q -F "审计[C016]" 阶段/.档位_网免.err; then
         echo "FAIL: 档位（C016 免检未输出审计行）"
         return 1
     fi
@@ -364,7 +373,7 @@ CASE_NO=0
     fi
     timeout $TIMEOUT_COMPILE ./日月.exe --档位=错 示例/档位/安全档禁令.心 阶段/.档位_错.ll \
         > /dev/null 2> 阶段/.档位_错.err
-    if ! grep -q "错误\[C014\]" 阶段/.档位_错.err; then
+    if ! grep -q -F "错误[C014]" 阶段/.档位_错.err; then
         echo "FAIL: 档位（非法取值未报 C014）"
         return 1
     fi
@@ -445,7 +454,7 @@ LTO与PGO自测() {
 # 须给出带错误码的诊断，且编译失败时不留中间产物。判据在 测试/错误诊断测试.sh。
 # 计入门禁（失败即 Fail+1），但不计入 Pass（Pass 只统计 示例/*.心）。
 错误诊断自测() {
-    if bash 测试/错误诊断测试.sh > 阶段/.errdiag.log 2>&1; then
+    if "$BASH" 测试/错误诊断测试.sh > 阶段/.errdiag.log 2>&1; then
         grep '^OK: 错误诊断' 阶段/.errdiag.log | sed 's/\r//'
         return 0
     fi
@@ -499,8 +508,9 @@ EOF
     fi
     diff -u 阶段/.ds_no.ll 阶段/.ds_yes.ll > 阶段/.ds_diff 2>&1
     # 允许的差异行：析构函数定义 / 其自参存储 / 调用点的实参加载与调用。
-    BAD=$(grep -E '^[+-]' 阶段/.ds_diff | grep -vE '^(---|\+\+\+)' \
-        | grep -vE '^[+-](定义 内部 空类型 @[^ ]*_析构\(指针 %[^ ]*_in\) \{|入口:|%[^ ]* = 分配 指针, 对齐 8|存储 指针 %[^ ]*_in, 指针 %[^ ]*, 对齐 8|返回 空类型|\}|  %tmp[0-9]+ = 加载 指针, 指针 %[^ ]*, 对齐 8|调用 空类型 \(指针\) @[^ ]*_析构\(指针 %tmp[0-9]+\)|)$')
+    p_ds='^[+-](定义 内部 空类型 @[^ ]*_析构[(]指针 %[^ ]*_in[)] [{]|入口:|%[^ ]* = 分配 指针, 对齐 8|存储 指针 %[^ ]*_in, 指针 %[^ ]*, 对齐 8|返回 空类型|[}]|  %tmp[0-9]+ = 加载 指针, 指针 %[^ ]*, 对齐 8|调用 空类型 [(]指针[)] @[^ ]*_析构[(]指针 %tmp[0-9]+[)])'
+    BAD=$(/usr/bin/grep -E '^[+-]' 阶段/.ds_diff | /usr/bin/grep -vE '^(---|\+\+\+)' \
+        | /usr/bin/grep -vE "$p_ds")
     rm -f 阶段/.ds_no* 阶段/.ds_yes* 阶段/.ds_diff
     if [ -n "$BAD" ]; then
         echo "FAIL: 析构IR（出现析构调用之外的差异）"
@@ -779,7 +789,8 @@ if ! 守卫; then
     echo "门禁: 未通过 (启动时提交内存不足，未开跑)"
     exit 9
 fi
+set -o pipefail
 运行回归 2>&1 | tee "$LOG"
-RC=${PIPESTATUS[0]}
+RC=$?
 清理残留
 exit "$RC"

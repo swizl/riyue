@@ -20,6 +20,27 @@ cd "$(dirname "$0")/.." || exit 9
 # 否则「阶段/.错误诊断/xxx.心」会被改写成「阶段C:/tools/msys64/...」。
 export MSYS_NO_PATHCONV=1
 
+# rysys 兼容：/usr/bin/timeout 属于 Cygwin，跨这一跳会剥掉 TMP/TEMP/TMPDIR/COMSPEC/OS。
+# 保留系统 timeout（自身不派生 sleep），在它内部用 env 显式补回这些变量；
+# 不要自研 bash 看门狗，rysys 下 kill 无法可靠回收其子进程。
+case "$(uname -s)" in
+    Linux) ;;
+    *)
+        mkdir -p _tmp
+        export TMP="$(cd _tmp && pwd -W)"
+        export TEMP="$TMP"
+        export TMPDIR="$PWD/_tmp"
+        timeout() {
+            local secs="$1"; shift
+            /usr/bin/timeout "$secs" /usr/bin/env \
+                "TMP=$TMP" "TEMP=$TEMP" "TMPDIR=$TMPDIR" \
+                "PATH=$PATH" "OS=${OS:-Windows_NT}" \
+                "COMSPEC=${COMSPEC:-C:\\Windows\\System32\\cmd.exe}" \
+                "MSYS_NO_PATHCONV=1" "MSYS2_ARG_CONV_EXCL=*" "$@"
+        }
+        ;;
+esac
+
 WORK=阶段/.错误诊断
 rm -rf "$WORK"
 mkdir -p "$WORK"
@@ -37,14 +58,14 @@ check_case() {
     shift 4
 
     rm -f "$out"
-    got=$(timeout $TMO "${COMPILER:-./日月.exe}" "$@" "$src" "$out" 2>&1)
+    run_logged "$WORK/$4.log" timeout $TMO "${COMPILER:-./日月.exe}" "$@" "$src" "$out"
 
     if [ -f "$out" ]; then
         echo "FAIL: $name（编译失败却仍产生产物）"
         FAIL=$((FAIL + 1))
         return
     fi
-    if ! echo "$got" | grep -q "错误\[$want\]"; then
+    if ! echo "$got" | grep -q -F "错误[$want]"; then
         echo "FAIL: $name（未报 $want）"
         echo "    实际输出: $(echo "$got" | sed 's/\r//' | head -3 | tr '\n' ' ')"
         FAIL=$((FAIL + 1))
@@ -52,6 +73,14 @@ check_case() {
     fi
     echo "OK: $name（$want）"
     PASS=$((PASS + 1))
+}
+
+run_logged() {
+    local log="$1"; shift
+    "$@" > "$log" 2>&1
+    local rc=$?
+    got=$(/usr/bin/cat "$log" 2>/dev/null | /usr/bin/tr -d '\r')
+    return "$rc"
 }
 
 echo "=== 错误诊断测试 ==="
@@ -158,7 +187,7 @@ while [ "$i" -lt 300 ]; do printf ')' >> "$WORK/深嵌套.心"; i=$((i + 1)); do
 printf '%s\n' ')打印; }' >> "$WORK/深嵌套.心"
 
 rm -f "$WORK/深嵌套.ll"
-got=$(timeout $TMO ./日月.exe "$WORK/深嵌套.心" "$WORK/深嵌套.ll" 2>&1)
+run_logged "$WORK/深嵌套.log" timeout $TMO ./日月.exe "$WORK/深嵌套.心" "$WORK/深嵌套.ll"
 rc=$?
 if [ "$rc" -ge 124 ]; then
     echo "FAIL: 深嵌套 300 层（超时或崩溃退出，退出码 $rc）"
@@ -166,7 +195,7 @@ if [ "$rc" -ge 124 ]; then
 elif [ "$rc" -eq 0 ] && [ -f "$WORK/深嵌套.ll" ]; then
     echo "OK: 深嵌套 300 层（正常产出，未触及解析深度上界）"
     PASS=$((PASS + 1))
-elif echo "$got" | grep -q '错误\[C0'; then
+elif echo "$got" | grep -q -F '错误[C0'; then
     echo "OK: 深嵌套 300 层（安全阀拒绝并报码）"
     PASS=$((PASS + 1))
 else
@@ -187,7 +216,7 @@ while [ "$i" -lt 300 ]; do printf ')' >> "$WORK/合法深嵌套.心"; i=$((i + 1
 printf '%s\n' '打印; }' >> "$WORK/合法深嵌套.心"
 
 rm -f "$WORK/合法深嵌套.ll"
-got=$(timeout $TMO ./日月.exe "$WORK/合法深嵌套.心" "$WORK/合法深嵌套.ll" 2>&1)
+run_logged "$WORK/合法深嵌套.log" timeout $TMO ./日月.exe "$WORK/合法深嵌套.心" "$WORK/合法深嵌套.ll"
 rc=$?
 if [ "$rc" -eq 0 ] && [ -s "$WORK/合法深嵌套.ll" ]; then
     echo "OK: 合法深嵌套 300 层（正常产出 .ll）"
@@ -211,7 +240,7 @@ while [ "$i" -lt 500 ]; do printf ')' >> "$WORK/合法深嵌套500.心"; i=$((i 
 printf '%s\n' '打印; }' >> "$WORK/合法深嵌套500.心"
 
 rm -f "$WORK/合法深嵌套500.ll"
-got=$(timeout $TMO ./日月.exe "$WORK/合法深嵌套500.心" "$WORK/合法深嵌套500.ll" 2>&1)
+run_logged "$WORK/合法深嵌套500.log" timeout $TMO ./日月.exe "$WORK/合法深嵌套500.心" "$WORK/合法深嵌套500.ll"
 rc=$?
 if [ "$rc" -eq 0 ] && [ -s "$WORK/合法深嵌套500.ll" ]; then
     echo "OK: 合法深嵌套 500 层（正常产出 .ll，解析阀未抢占 512 语义上限）"
@@ -233,12 +262,12 @@ while [ "$i" -lt 1200 ]; do printf ')' >> "$WORK/超深嵌套.心"; i=$((i + 1))
 printf '%s\n' '打印; }' >> "$WORK/超深嵌套.心"
 
 rm -f "$WORK/超深嵌套.ll"
-got=$(timeout $TMO ./日月.exe "$WORK/超深嵌套.心" "$WORK/超深嵌套.ll" 2>&1)
+run_logged "$WORK/超深嵌套.log" timeout $TMO ./日月.exe "$WORK/超深嵌套.心" "$WORK/超深嵌套.ll"
 rc=$?
 if [ "$rc" -ge 124 ]; then
     echo "FAIL: 超深嵌套 1200 层（超时或崩溃退出，退出码 $rc）"
     FAIL=$((FAIL + 1))
-elif [ "$rc" -ne 0 ] && [ ! -f "$WORK/超深嵌套.ll" ] && echo "$got" | grep -q '错误\[C017\].*嵌套过深'; then
+elif [ "$rc" -ne 0 ] && [ ! -f "$WORK/超深嵌套.ll" ] && echo "$got" | grep -q -F '错误[C017]' && echo "$got" | grep -q -F '嵌套过深'; then
     echo "OK: 超深嵌套 1200 层（报 C017，不产产物）"
     PASS=$((PASS + 1))
 else
@@ -250,8 +279,8 @@ fi
 # R16：宿主链（C++ 前端）深度阀。此前宿主链无阀，且括号分支「先试函数调用、
 # 失败再回溯」导致每层解析两次（2^N）：50 层即挂起，1200 层栈溢出 0xC00000FD。
 # 500 层（语义上限内）必须正常产出可执行文件；1200 层必须快速报 C017、不产产物。
-rm -f "$WORK/宿主深度500.exe"
-got=$(timeout $TMO ./引导.exe "$WORK/合法深嵌套500.心" "$WORK/宿主深度500.exe" 2>&1)
+rm -f "$WORK/宿主深度500.exe" "$WORK/宿主深度500.log"
+run_logged "$WORK/宿主深度500.log" timeout $TMO ./引导.exe "$WORK/合法深嵌套500.心" "$WORK/宿主深度500.exe"
 rc=$?
 if [ "$rc" -eq 0 ] && [ -s "$WORK/宿主深度500.exe" ]; then
     echo "OK: 宿主链 500 层嵌套（正常产出可执行文件）"
@@ -262,13 +291,13 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-rm -f "$WORK/宿主超深.exe"
-got=$(timeout $TMO ./引导.exe "$WORK/超深嵌套.心" "$WORK/宿主超深.exe" 2>&1)
+rm -f "$WORK/宿主超深.exe" "$WORK/宿主超深.log"
+run_logged "$WORK/宿主超深.log" timeout $TMO ./引导.exe "$WORK/超深嵌套.心" "$WORK/宿主超深.exe"
 rc=$?
 if [ "$rc" -ge 124 ]; then
     echo "FAIL: 宿主链 1200 层嵌套（超时或崩溃退出，退出码 $rc）"
     FAIL=$((FAIL + 1))
-elif [ "$rc" -ne 0 ] && [ ! -f "$WORK/宿主超深.exe" ] && echo "$got" | grep -q '错误\[C017\].*嵌套过深'; then
+elif [ "$rc" -ne 0 ] && [ ! -f "$WORK/宿主超深.exe" ] && echo "$got" | grep -q -F '错误[C017]' && echo "$got" | grep -q -F '嵌套过深'; then
     echo "OK: 宿主链 1200 层嵌套（报 C017，不产产物，未栈溢出）"
     PASS=$((PASS + 1))
 else
@@ -288,15 +317,15 @@ case "$(uname -s)" in
            PATH="$LLVM_BIN:/mingw64/bin:$PATH"; export PATH ;;
 esac
 
-printf '%s\n' '函数 主程序 { ("你好")打印; }' > "$WORK/交叉宿主.心"
+printf '%s\n' '函数 主程序 { ("2.5")转浮点 = 值; (值)打印; ("你好")打印; }' > "$WORK/交叉宿主.心"
 
 rm -f "$WORK/交叉aarch64"
-got=$(timeout $TMO ./日月.exe --目标=aarch64-unknown-linux-gnu "$WORK/交叉宿主.心" "$WORK/交叉aarch64" 2>&1)
+run_logged "$WORK/交叉aarch64.log" timeout $TMO ./日月.exe --目标=aarch64-unknown-linux-gnu "$WORK/交叉宿主.心" "$WORK/交叉aarch64"
 rc=$?
 if [ "$rc" -eq 0 ] && [ -f "$WORK/交叉aarch64" ] \
    && "$LLVM_BIN/llvm-readelf" -h "$WORK/交叉aarch64" 2>/dev/null | grep -q 'Machine:.*AArch64' \
    && [ -z "$("$LLVM_BIN/llvm-nm" -u "$WORK/交叉aarch64" 2>/dev/null)" ]; then
-    echo "OK: aarch64 交叉可执行（ELF64 AArch64，无未定义符号）"
+    echo "OK: aarch64 交叉可执行（ELF64 AArch64，含转浮点运行时，无未定义符号）"
     PASS=$((PASS + 1))
 else
     echo "FAIL: aarch64 交叉可执行（退出码 $rc，未产出可链接产物）"
@@ -310,7 +339,7 @@ if [ -z "$NODE" ] && [ -x /d/ProgramData/nodejs/node.exe ]; then NODE=/d/Program
 if [ -z "$NODE" ] && [ -x "/c/Program Files/nodejs/node.exe" ]; then NODE="/c/Program Files/nodejs/node.exe"; fi
 
 rm -f "$WORK/交叉wasi.wasm"
-got=$(timeout $TMO ./日月.exe --目标=wasm32-wasip1 "$WORK/交叉宿主.心" "$WORK/交叉wasi.wasm" 2>&1)
+run_logged "$WORK/交叉wasi.log" timeout $TMO ./日月.exe --目标=wasm32-wasip1 "$WORK/交叉宿主.心" "$WORK/交叉wasi.wasm"
 rc=$?
 if [ "$rc" -ne 0 ] || [ ! -s "$WORK/交叉wasi.wasm" ]; then
     echo "FAIL: wasm32-wasip1 产物（退出码 $rc，未产出 .wasm）"
@@ -323,13 +352,15 @@ else
     printf '%s\n' \
         'const fs=require("node:fs"); const {WASI}=require("node:wasi");' \
         'const w=new WASI({version:"preview1",args:[],env:{},preopens:{".":process.cwd()}});' \
+        'process.removeAllListeners("warning");' \
         'const m=new WebAssembly.Module(fs.readFileSync(process.argv[2]));' \
         'w.start(new WebAssembly.Instance(m,w.getImportObject()));' \
         > "$WORK/跑wasi.js"
-    # 只取 stdout：Node 会把 WASI 实验特性警告打到 stderr，混入会污染断言
-    got=$(timeout $TMO "$NODE" "$WORK/跑wasi.js" "$WORK/交叉wasi.wasm" 2>/dev/null | tr -d '\r')
-    if [ "$got" = "你好" ]; then
-        echo "OK: wasm32-wasip1 可运行（Node WASI 输出「你好」）"
+    # 校验输出中的独立「你好」行；Node 的实验特性警告不参与断言
+    run_logged "$WORK/跑wasi.log" timeout $TMO "$NODE" "$WORK/跑wasi.js" "$WORK/交叉wasi.wasm" 2>/dev/null
+    got=$(/usr/bin/cat "$WORK/跑wasi.log" 2>/dev/null | /usr/bin/tr -d '\r')
+    if echo "$got" | /usr/bin/grep -q -x '你好' && echo "$got" | /usr/bin/grep -q -x '2.5'; then
+        echo "OK: wasm32-wasip1 可运行（Node WASI 输出「你好」与转浮点结果）"
         PASS=$((PASS + 1))
     else
         echo "FAIL: wasm32-wasip1 运行输出不符（实际: $(echo "$got" | head -3 | tr '\n' ' ')）"
@@ -343,7 +374,7 @@ fi
 printf 'WASI读\n' > "$WORK/wasi数据.txt"
 printf '%s\n' "函数 主程序 { (\"$WORK/wasi数据.txt\")读取文件 = 内容; (内容)打印; }" > "$WORK/wasi文件.心"
 rm -f "$WORK/wasi文件.wasm"
-got=$(timeout $TMO ./日月.exe --目标=wasm32-wasip1 "$WORK/wasi文件.心" "$WORK/wasi文件.wasm" 2>&1)
+run_logged "$WORK/wasi文件.log" timeout $TMO ./日月.exe --目标=wasm32-wasip1 "$WORK/wasi文件.心" "$WORK/wasi文件.wasm"
 rc=$?
 if [ "$rc" -ne 0 ] || [ ! -s "$WORK/wasi文件.wasm" ]; then
     echo "FAIL: WASI 文件读取产物（退出码 $rc，未产出 .wasm）"
@@ -353,7 +384,8 @@ elif [ -z "$NODE" ]; then
     echo "OK: WASI 文件读取产物（已产出；无 node，跳过运行验证）"
     PASS=$((PASS + 1))
 else
-    got=$(timeout $TMO "$NODE" "$WORK/跑wasi.js" "$WORK/wasi文件.wasm" 2>/dev/null | tr -d '\r')
+    run_logged "$WORK/跑wasi文件.log" timeout $TMO "$NODE" "$WORK/跑wasi.js" "$WORK/wasi文件.wasm" 2>/dev/null
+    got=$(/usr/bin/cat "$WORK/跑wasi文件.log" 2>/dev/null | /usr/bin/tr -d '\r')
     if echo "$got" | grep -q 'WASI读'; then
         echo "OK: WASI 文件读取可运行（Node WASI 输出「WASI读」）"
         PASS=$((PASS + 1))
@@ -367,10 +399,10 @@ fi
 # 不得产出 .wasm 留待运行时 trap。
 printf '%s\n' '函数 主程序 { ()获取当前目录 = 目录; (目录)打印; }' > "$WORK/wasi未支持.心"
 rm -f "$WORK/wasi未支持.wasm"
-got=$(timeout $TMO ./日月.exe --目标=wasm32-wasip1 "$WORK/wasi未支持.心" "$WORK/wasi未支持.wasm" 2>&1)
+run_logged "$WORK/wasi未支持.log" timeout $TMO ./日月.exe --目标=wasm32-wasip1 "$WORK/wasi未支持.心" "$WORK/wasi未支持.wasm"
 rc=$?
 if [ "$rc" -ne 0 ] && [ ! -f "$WORK/wasi未支持.wasm" ] \
-   && echo "$got" | grep -q '错误\[C008\]'; then
+   && echo "$got" | grep -q -F '错误[C008]'; then
     echo "OK: WASI 子集外调用（获取当前目录 → C008，不产 .wasm）"
     PASS=$((PASS + 1))
 else
@@ -383,10 +415,10 @@ fi
 # 并指向「提供目标 sysroot」的手动链接指引（语法规范.md §十四）。
 printf '%s\n' '函数 主程序 { ("你好")打印; }' > "$WORK/交叉不支持.心"
 rm -f "$WORK/交叉不支持"
-got=$(timeout $TMO ./日月.exe --目标=aarch64-w64-windows-gnu "$WORK/交叉不支持.心" "$WORK/交叉不支持" 2>&1)
+run_logged "$WORK/交叉不支持.log" timeout $TMO ./日月.exe --目标=aarch64-w64-windows-gnu "$WORK/交叉不支持.心" "$WORK/交叉不支持"
 rc=$?
 if [ "$rc" -ne 0 ] && [ ! -f "$WORK/交叉不支持" ] \
-   && echo "$got" | grep -q '错误\[C008\]' \
+   && echo "$got" | grep -q -F '错误[C008]' \
    && echo "$got" | grep -q 'sysroot'; then
     echo "OK: 不支持的交叉产物（C008 + sysroot 指引）"
     PASS=$((PASS + 1))
@@ -407,7 +439,7 @@ if [ -x ./引导.exe ]; then
     COMPILER=./引导.exe check_case "宿主链 --PGO生成" "$WORK/宿主参数.心" C014 宿主PGO "--PGO生成=阶段/.错误诊断/pgo"
 
     rm -f "$WORK/宿主未知.ll"
-    got=$(timeout $TMO ./引导.exe --不存在的开关 "$WORK/宿主参数.心" "$WORK/宿主未知.ll" 2>&1)
+    run_logged "$WORK/宿主参数.log" timeout $TMO ./引导.exe --不存在的开关 "$WORK/宿主参数.心" "$WORK/宿主未知.ll"
     if [ ! -f "$WORK/宿主未知.ll" ] && echo "$got" | grep -q '未知参数: --不存在的开关'; then
         echo "OK: 宿主链未知参数（明确报错，不产物）"
         PASS=$((PASS + 1))

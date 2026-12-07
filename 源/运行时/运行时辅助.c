@@ -1000,8 +1000,12 @@ int 设置环境变量(const char* 名称, const char* 值) {
 #endif
 }
 
-// 执行系统命令（命令字符串为 UTF-8；Windows 下转宽字符后用 _wsystem，
-// 以免命令行里的中文路径被本地代码页曲解）
+// 执行系统命令（命令字符串为 UTF-8；Windows 下转宽字符后交给系统 cmd，
+// 以免命令行里的中文路径被本地代码页曲解）。
+// 注意：不走 _wsystem——它依赖进程环境里的 COMSPEC 来定位 cmd.exe，而某些运行环境
+// （如 rysys）只给原生子进程注入 COMSPEC、不给 Cygwin 子进程传；经这类 shell 的
+// 包装程序（如 timeout）启动时 COMSPEC 缺失，命令就无法执行。这里与 创建进程 一致，
+// 直接用 GetSystemDirectoryW 定位系统 cmd.exe，不依赖调用方环境。
 int 执行系统命令(const char* 命令) {
 #ifdef _WIN32
     int 宽长 = MultiByteToWideChar(CP_UTF8, 0, 命令, -1, NULL, 0);
@@ -1009,7 +1013,15 @@ int 执行系统命令(const char* 命令) {
     wchar_t* 宽命令 = (wchar_t*)malloc((size_t)宽长 * sizeof(wchar_t));
     if (!宽命令) { return system(命令); }
     MultiByteToWideChar(CP_UTF8, 0, 命令, -1, 宽命令, 宽长);
-    int 结果 = _wsystem(宽命令);
+    int 结果 = -1;
+    wchar_t 系统目录[MAX_PATH + 1];
+    if (GetSystemDirectoryW(系统目录, MAX_PATH + 1) > 0) {
+        wchar_t 命令路径[MAX_PATH + 32];
+        if (swprintf(命令路径, MAX_PATH + 32, L"%ls\\cmd.exe", 系统目录) > 0) {
+            intptr_t 状态 = _wspawnlp(_P_WAIT, 命令路径, L"cmd.exe", L"/c", 宽命令, (wchar_t*)NULL);
+            if (状态 != -1) { 结果 = (int)状态; }
+        }
+    }
     free(宽命令);
     return 结果;
 #else
@@ -2690,6 +2702,10 @@ int 胖字符串字符码检查(字符串对象* s, int 索引) {
 
 int 胖字符串转整数(字符串对象* s) {
     return atoi(胖字符串数据(s));
+}
+
+double 胖字符串转浮点(字符串对象* s) {
+    return atof(胖字符串数据(s));
 }
 
 // ==================== FFI：动态库外部函数（阶段8 G10） ====================
