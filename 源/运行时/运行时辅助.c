@@ -11,11 +11,14 @@
 #include <signal.h>
 #include <setjmp.h>
 #include <wchar.h>
+#include <stdint.h>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <shellapi.h>
 #include <process.h>
@@ -24,6 +27,9 @@
 #else
 #include <unistd.h>
 #include <sys/wait.h>
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <netdb.h>
 #endif
 
 /* ============================================================================
@@ -1198,6 +1204,169 @@ long 获取文件大小(const char* 路径) {
     long 文件大小 = ftell(文件);
     fclose(文件);
     return 文件大小;
+}
+
+/* ---- 文件校验和：SHA-256（小写十六进制；失败返回空串） -----------------------
+ * D6 模型管理用：pull 后校验、list 展示。整文件流式读取（64 KiB 块），
+ * 不把模型读入内存。返回值放在已登记的静态缓冲里，调用方无需释放。 */
+typedef struct {
+    unsigned int 状态[8];
+    unsigned long long 位数;
+    unsigned char 缓冲[64];
+    size_t 缓冲长;
+} SHA256上下文;
+
+static const unsigned int SHA256轮常量[64] = {
+    0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+    0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+    0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+    0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+    0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+    0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+    0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+    0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
+};
+
+static unsigned int SHA256右旋(unsigned int 值, int 位) {
+    return (值 >> 位) | (值 << (32 - 位));
+}
+
+static void SHA256压缩(SHA256上下文* 上下文, const unsigned char* 块) {
+    unsigned int w[64];
+    int i;
+    for (i = 0; i < 16; i++) {
+        w[i] = ((unsigned int)块[i * 4] << 24) | ((unsigned int)块[i * 4 + 1] << 16)
+             | ((unsigned int)块[i * 4 + 2] << 8) | (unsigned int)块[i * 4 + 3];
+    }
+    for (i = 16; i < 64; i++) {
+        unsigned int s0 = SHA256右旋(w[i - 15], 7) ^ SHA256右旋(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        unsigned int s1 = SHA256右旋(w[i - 2], 17) ^ SHA256右旋(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    unsigned int a = 上下文->状态[0], b = 上下文->状态[1], c = 上下文->状态[2], d = 上下文->状态[3];
+    unsigned int e = 上下文->状态[4], f = 上下文->状态[5], g = 上下文->状态[6], h = 上下文->状态[7];
+    for (i = 0; i < 64; i++) {
+        unsigned int S1 = SHA256右旋(e, 6) ^ SHA256右旋(e, 11) ^ SHA256右旋(e, 25);
+        unsigned int ch = (e & f) ^ ((~e) & g);
+        unsigned int t1 = h + S1 + ch + SHA256轮常量[i] + w[i];
+        unsigned int S0 = SHA256右旋(a, 2) ^ SHA256右旋(a, 13) ^ SHA256右旋(a, 22);
+        unsigned int maj = (a & b) ^ (a & c) ^ (b & c);
+        unsigned int t2 = S0 + maj;
+        h = g; g = f; f = e; e = d + t1;
+        d = c; c = b; b = a; a = t1 + t2;
+    }
+    上下文->状态[0] += a; 上下文->状态[1] += b; 上下文->状态[2] += c; 上下文->状态[3] += d;
+    上下文->状态[4] += e; 上下文->状态[5] += f; 上下文->状态[6] += g; 上下文->状态[7] += h;
+}
+
+static void SHA256更新(SHA256上下文* 上下文, const unsigned char* 数据, size_t 长) {
+    while (长 > 0) {
+        size_t 可写 = 64 - 上下文->缓冲长;
+        size_t 本次 = 长 < 可写 ? 长 : 可写;
+        memcpy(上下文->缓冲 + 上下文->缓冲长, 数据, 本次);
+        上下文->缓冲长 += 本次;
+        上下文->位数 += (unsigned long long)本次 * 8;
+        数据 += 本次;
+        长 -= 本次;
+        if (上下文->缓冲长 == 64) {
+            SHA256压缩(上下文, 上下文->缓冲);
+            上下文->缓冲长 = 0;
+        }
+    }
+}
+
+const char* 文件SHA256(const char* 路径) {
+    static char 十六进制[65];
+    登记静态缓冲(十六进制);
+    十六进制[0] = '\0';
+    if (路径 == NULL) return 十六进制;
+    FILE* 文件 = UTF8打开文件(路径, "rb");
+    if (!文件) return 十六进制;
+    SHA256上下文 上下文;
+    上下文.状态[0] = 0x6a09e667u; 上下文.状态[1] = 0xbb67ae85u;
+    上下文.状态[2] = 0x3c6ef372u; 上下文.状态[3] = 0xa54ff53au;
+    上下文.状态[4] = 0x510e527fu; 上下文.状态[5] = 0x9b05688cu;
+    上下文.状态[6] = 0x1f83d9abu; 上下文.状态[7] = 0x5be0cd19u;
+    上下文.位数 = 0;
+    上下文.缓冲长 = 0;
+    unsigned char 块[65536];
+    size_t 读入;
+    while ((读入 = fread(块, 1, sizeof(块), 文件)) > 0) {
+        SHA256更新(&上下文, 块, 读入);
+    }
+    int 读错 = ferror(文件);
+    fclose(文件);
+    if (读错) return 十六进制;   // 读错误：返回空串，避免把半截文件当成完整校验和
+    // 补位：0x80 + 若干 0，使长度 ≡ 56 (mod 64)，再写 64 位大端位数
+    size_t n = 上下文.缓冲长;
+    上下文.缓冲[n++] = 0x80;
+    if (n > 56) {
+        while (n < 64) 上下文.缓冲[n++] = 0;
+        SHA256压缩(&上下文, 上下文.缓冲);
+        n = 0;
+    }
+    while (n < 56) 上下文.缓冲[n++] = 0;
+    for (int i = 0; i < 8; i++) {
+        上下文.缓冲[56 + i] = (unsigned char)((上下文.位数 >> (56 - i * 8)) & 0xFFu);
+    }
+    SHA256压缩(&上下文, 上下文.缓冲);
+    for (int i = 0; i < 8; i++) {
+        snprintf(十六进制 + i * 8, 9, "%08x", 上下文.状态[i]);
+    }
+    十六进制[64] = '\0';
+    return 十六进制;
+}
+
+/* 指针空值判定（日月层不支持指针与 0 比较，故提供整数判定）。
+ * 返回 1 = 非空，0 = 空。 */
+int 指针有效(void* 指针) {
+    return 指针 != NULL ? 1 : 0;
+}
+
+/* ---- TCP 客户端：按主机名/端口建立连接（D6 模型 pull 用） --------------------
+ * 成功返回套接字句柄（日月侧当指针传递，配合 ws2_32 的 send/recv/closesocket），
+ * 失败返回 NULL。Windows 走 getaddrinfo（内部完成 WSAStartup），POSIX 同名接口。 */
+void* 网络连接主机(const char* 主机, int 端口) {
+    if (主机 == NULL || 端口 <= 0 || 端口 > 65535) return NULL;
+    char 端口文本[16];
+    snprintf(端口文本, sizeof(端口文本), "%d", 端口);
+    struct addrinfo 提示;
+    memset(&提示, 0, sizeof(提示));
+    提示.ai_family = AF_INET;
+    提示.ai_socktype = SOCK_STREAM;
+    提示.ai_protocol = IPPROTO_TCP;
+#ifdef _WIN32
+    WSADATA 启动数据;
+    if (WSAStartup(MAKEWORD(2, 2), &启动数据) != 0) return NULL;
+#endif
+    struct addrinfo* 解析结果 = NULL;
+    if (getaddrinfo(主机, 端口文本, &提示, &解析结果) != 0) return NULL;
+    void* 句柄 = NULL;
+    struct addrinfo* 当前 = 解析结果;
+    while (当前 != NULL) {
+#ifdef _WIN32
+        SOCKET 套 = socket(当前->ai_family, 当前->ai_socktype, 当前->ai_protocol);
+        if (套 != INVALID_SOCKET) {
+            if (connect(套, 当前->ai_addr, (int)当前->ai_addrlen) == 0) {
+                句柄 = (void*)(uintptr_t)套;
+                break;
+            }
+            closesocket(套);
+        }
+#else
+        int 套 = socket(当前->ai_family, 当前->ai_socktype, 当前->ai_protocol);
+        if (套 >= 0) {
+            if (connect(套, 当前->ai_addr, 当前->ai_addrlen) == 0) {
+                句柄 = (void*)(intptr_t)套;
+                break;
+            }
+            close(套);
+        }
+#endif
+        当前 = 当前->ai_next;
+    }
+    freeaddrinfo(解析结果);
+    return 句柄;
 }
 
 // ==================== 原始内存 / 二进制文件 / 内存映射（阶段0.2） ====================
