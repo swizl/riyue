@@ -5406,3 +5406,172 @@ int 并行填充(void* 句柄, int 元素数, int 线程数, int 值) {
 int 并行变换加(void* 句柄, int 元素数, int 线程数, int 增量) {
     return 并行执行(句柄, 元素数, 线程数, 3, 增量);
 }
+
+/* ============================================================================
+ * D5-P②：Q4_0 / Q8_0 整行反量化点积内核（ryai 矩阵乘向量）
+ * ----------------------------------------------------------------------------
+ * 调用约定（日月侧 张量.心 一次 FFI）：
+ *   矩阵乘向量块快速(量化, 权重基址, 数据偏移, 入维, 出维, x, x起, y, y起)
+ *   权重 = 权重基址 + 数据偏移（权重基址为 mapping 起点，偏移为张量在数据区内的字节偏移）
+ *   量化 3=Q8_0（块 34B：f16 尺度 + 32×int8）
+ *        4=Q4_0（块 18B：f16 尺度 + 16B nibble；低半字节为元素 0..15，高半字节为 16..31）
+ *   x/y 为 f32 缓冲，按「元素」偏移（内部 ×4 取字节）；权重为 GGUF 映射区内的连续行，
+ *   行跨距 = 块数 × 块字节。逐块 double 累加、块内 double 乘加（与日月逐元素实现同量级精度）；
+ *   允许非对齐读取。量化类型或入维不满足条件时直接返回，由调用方回退逐元素实现。
+ * ========================================================================== */
+
+#define 量化码_Q8_0 3
+#define 量化码_Q4_0 4
+
+/* IEEE 754 half → double（含次正规数与 Inf/NaN 直通） */
+static double 半精度转双精度(unsigned short h) {
+    unsigned int 符号 = ((unsigned int)h & 0x8000u) << 16;
+    unsigned int 指数 = ((unsigned int)h >> 10) & 0x1Fu;
+    unsigned int 尾数 = (unsigned int)h & 0x3FFu;
+    unsigned int 位;
+    if (指数 == 0) {
+        if (尾数 == 0) {
+            位 = 符号;
+        } else {
+            int e = 0;
+            while ((尾数 & 0x400u) == 0) { 尾数 <<= 1; e--; }
+            尾数 &= 0x3FFu;
+            位 = 符号 | ((unsigned int)(127 - 15 + 1 + e) << 23) | (尾数 << 13);
+        }
+    } else if (指数 == 0x1Fu) {
+        位 = 符号 | 0x7F800000u | (尾数 << 13);
+    } else {
+        位 = 符号 | ((指数 - 15u + 127u) << 23) | (尾数 << 13);
+    }
+    float f;
+    memcpy(&f, &位, sizeof(f));
+    return (double)f;
+}
+
+static double 读取块尺度(const unsigned char* 块) {
+    unsigned short h;
+    memcpy(&h, 块, sizeof(h));
+    return 半精度转双精度(h);
+}
+
+/* ---- 标量回退 ---- */
+static double q8_0单块点积(const unsigned char* 块, const float* x) {
+    const signed char* q = (const signed char*)(块 + 2);
+    double 和 = 0.0;
+    for (int i = 0; i < 32; ++i) 和 += (double)q[i] * (double)x[i];
+    return 和 * 读取块尺度(块);
+}
+
+static double q4_0单块点积(const unsigned char* 块, const float* x) {
+    const unsigned char* q = 块 + 2;
+    double 和 = 0.0;
+    for (int i = 0; i < 16; ++i) {
+        unsigned char b = q[i];
+        和 += (double)((int)(b & 0x0Fu) - 8) * (double)x[i];
+        和 += (double)((int)(b >> 4) - 8) * (double)x[i + 16];
+    }
+    return 和 * 读取块尺度(块);
+}
+
+/* ---- AVX2 路径（运行时按 __builtin_cpu_supports 分派） ---- */
+#if defined(__x86_64__) || defined(_M_X64)
+#include <immintrin.h>
+
+__attribute__((target("avx2")))
+static double q8_0单块点积_avx2(const unsigned char* 块, const float* x) {
+    const signed char* q = (const signed char*)(块 + 2);
+    __m256d a0 = _mm256_setzero_pd();
+    __m256d a1 = _mm256_setzero_pd();
+    for (int i = 0; i < 32; i += 8) {
+        __m128i b = _mm_loadl_epi64((const __m128i*)(q + i));
+        __m256i iv = _mm256_cvtepi8_epi32(b);
+        __m256d q0 = _mm256_cvtepi32_pd(_mm256_castsi256_si128(iv));
+        __m256d q1 = _mm256_cvtepi32_pd(_mm256_extracti128_si256(iv, 1));
+        __m256d x0 = _mm256_cvtps_pd(_mm_loadu_ps(x + i));
+        __m256d x1 = _mm256_cvtps_pd(_mm_loadu_ps(x + i + 4));
+        a0 = _mm256_add_pd(a0, _mm256_mul_pd(q0, x0));
+        a1 = _mm256_add_pd(a1, _mm256_mul_pd(q1, x1));
+    }
+    a0 = _mm256_add_pd(a0, a1);
+    {
+        __m128d s = _mm_add_pd(_mm256_castpd256_pd128(a0), _mm256_extractf128_pd(a0, 1));
+        return (_mm_cvtsd_f64(s) + _mm_cvtsd_f64(_mm_unpackhi_pd(s, s))) * 读取块尺度(块);
+    }
+}
+
+__attribute__((target("avx2")))
+static double q4_0单块点积_avx2(const unsigned char* 块, const float* x) {
+    const unsigned char* q = 块 + 2;
+    const __m256i 八 = _mm256_set1_epi32(8);
+    __m256d a = _mm256_setzero_pd();
+    for (int i = 0; i < 16; i += 8) {
+        __m128i b = _mm_loadl_epi64((const __m128i*)(q + i));
+        __m128i lo = _mm_and_si128(b, _mm_set1_epi8(0x0F));
+        __m128i hi = _mm_and_si128(_mm_srli_epi16(b, 4), _mm_set1_epi8(0x0F));
+        __m256i lo32 = _mm256_sub_epi32(_mm256_cvtepi8_epi32(lo), 八);
+        __m256i hi32 = _mm256_sub_epi32(_mm256_cvtepi8_epi32(hi), 八);
+        __m256d q0 = _mm256_cvtepi32_pd(_mm256_castsi256_si128(lo32));
+        __m256d q1 = _mm256_cvtepi32_pd(_mm256_extracti128_si256(lo32, 1));
+        __m256d q2 = _mm256_cvtepi32_pd(_mm256_castsi256_si128(hi32));
+        __m256d q3 = _mm256_cvtepi32_pd(_mm256_extracti128_si256(hi32, 1));
+        __m256d x0 = _mm256_cvtps_pd(_mm_loadu_ps(x + i));
+        __m256d x1 = _mm256_cvtps_pd(_mm_loadu_ps(x + i + 4));
+        __m256d x2 = _mm256_cvtps_pd(_mm_loadu_ps(x + 16 + i));
+        __m256d x3 = _mm256_cvtps_pd(_mm_loadu_ps(x + 16 + i + 4));
+        a = _mm256_add_pd(a, _mm256_mul_pd(q0, x0));
+        a = _mm256_add_pd(a, _mm256_mul_pd(q1, x1));
+        a = _mm256_add_pd(a, _mm256_mul_pd(q2, x2));
+        a = _mm256_add_pd(a, _mm256_mul_pd(q3, x3));
+    }
+    {
+        __m128d s = _mm_add_pd(_mm256_castpd256_pd128(a), _mm256_extractf128_pd(a, 1));
+        return (_mm_cvtsd_f64(s) + _mm_cvtsd_f64(_mm_unpackhi_pd(s, s))) * 读取块尺度(块);
+    }
+}
+#endif
+
+void 矩阵乘向量块快速(int 量化, const void* 权重基址, int 数据偏移, int 入维, int 出维,
+                     const void* x, int x起, void* y, int y起) {
+    if (量化 != 量化码_Q8_0 && 量化 != 量化码_Q4_0) return;
+    if (入维 <= 0 || 出维 <= 0 || (入维 & 31) != 0) return;
+    const float* xf = (const float*)x + x起;
+    float* yf = (float*)y + y起;
+    int 块数 = 入维 >> 5;
+    size_t 块字节 = (量化 == 量化码_Q8_0) ? 34u : 18u;
+    const unsigned char* 行 = (const unsigned char*)权重基址 + (size_t)数据偏移;
+    int 用avx2 = 0;
+#if defined(__x86_64__) || defined(_M_X64)
+    用avx2 = __builtin_cpu_supports("avx2") ? 1 : 0;
+#endif
+    if (量化 == 量化码_Q8_0) {
+        for (int o = 0; o < 出维; ++o) {
+            const unsigned char* 基 = 行 + (size_t)o * (size_t)块数 * 块字节;
+            double 累 = 0.0;
+            for (int b = 0; b < 块数; ++b) {
+                const unsigned char* 块基 = 基 + (size_t)b * 块字节;
+                const float* xb = xf + b * 32;
+#if defined(__x86_64__) || defined(_M_X64)
+                累 += 用avx2 ? q8_0单块点积_avx2(块基, xb) : q8_0单块点积(块基, xb);
+#else
+                累 += q8_0单块点积(块基, xb);
+#endif
+            }
+            yf[o] = (float)累;
+        }
+        return;
+    }
+    for (int o = 0; o < 出维; ++o) {
+        const unsigned char* 基 = 行 + (size_t)o * (size_t)块数 * 块字节;
+        double 累 = 0.0;
+        for (int b = 0; b < 块数; ++b) {
+            const unsigned char* 块基 = 基 + (size_t)b * 块字节;
+            const float* xb = xf + b * 32;
+#if defined(__x86_64__) || defined(_M_X64)
+            累 += 用avx2 ? q4_0单块点积_avx2(块基, xb) : q4_0单块点积(块基, xb);
+#else
+            累 += q4_0单块点积(块基, xb);
+#endif
+        }
+        yf[o] = (float)累;
+    }
+}
