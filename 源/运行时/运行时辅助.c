@@ -195,31 +195,93 @@ static int 是静态缓冲(const char* 文本) {
 // 数十条模式反复取字符码、并按字符位置切子串，整体退化为 O(n²)——这是自举编译
 // （阶段一/阶段二）「卡半小时」的主因。此处为「长串」按指针缓存一张
 // 字符索引→字节偏移 映射，命中后 O(1)；「短串」（前 64 字节内即出现 NUL，如正则
-// 模式串）与静态缓冲仍从串首扫描（代价可忽略）。日月堆串从不释放，故以指针为键安全。
+// 模式串）与静态缓冲仍从串首扫描（代价可忽略）。
+// 注意：堆串的地址会被 malloc 复用（旧串释放后新串可能落在同一地址），因此缓存项
+// 不能只以指针为键——命中时必须用「字节长度 + 首尾指纹」校验，否则会把旧串的字符
+// 索引套到新串上，导致子串/取字符错位（曾表现为流式生成文本随机丢字/多字）。
 typedef struct {
     const char* 文本;   // NULL 表示空槽/构建中；非 NULL 表示索引已建好
     int 字符数;
+    int 字节数;         // 建索引时的字节长度
+    unsigned long long 首指纹;  // 前 8 字节
+    unsigned long long 尾指纹;  // 末 8 字节
     int* 偏移;          // 长度 字符数+1；偏移[字符数] == 字节长度
 } 字符索引项;
 
 static 字符索引项 字符索引缓存[4];
 
+static unsigned long long 串指纹(const char* 文本, int 起, int 字节数) {
+    unsigned long long 值 = 0;
+    int 可用 = 字节数 - 起;
+    if (可用 > 8) 可用 = 8;
+    if (可用 > 0) memcpy(&值, 文本 + 起, (size_t)可用);
+    return 值;
+}
+
+// Windows：从 文本 起在「同一已提交内存区域」内可安全读取的字节数上界；无法判定返回 -1。
+// 用于在不做 O(n) strlen 的前提下确认读取 文本[L] 不会越界（地址可能已被更短的串复用）。
+static long long 可读上界(const char* 文本) {
+#ifdef _WIN32
+    MEMORY_BASIC_INFORMATION 信息;
+    if (VirtualQuery(文本, &信息, sizeof(信息)) == 0) return -1;
+    if (信息.State != MEM_COMMIT) return 0;
+    long long 区内可用 = (long long)信息.RegionSize
+                        - (long long)((const char*)文本 - (const char*)信息.BaseAddress);
+    return 区内可用 > 0 ? 区内可用 : 0;
+#else
+    (void)文本;
+    return -1;
+#endif
+}
+
+// 校验缓存项是否仍对应 文本 的当前内容：
+//   小串（≤256B）直接 strlen（代价可忽略）；
+//   大串先用 VirtualQuery 确认可读边界，再只读 文本[L] 与首尾指纹，避免每次命中都 O(n)。
+static int 缓存项有效(const char* 文本, const 字符索引项* 项) {
+    int L = 项->字节数;
+    if (L <= 0) return 0;
+    if (L <= 256) {
+        if ((int)strlen(文本) != L) return 0;
+    } else {
+        long long 上界 = 可读上界(文本);
+        if (上界 < 0) {
+            if ((int)strlen(文本) != L) return 0;
+        } else {
+            if (上界 < (long long)L + 1) return 0;
+            if (文本[L] != '\0') return 0;
+        }
+    }
+    if (项->首指纹 != 串指纹(文本, 0, L)) return 0;
+    if (项->尾指纹 != 串指纹(文本, L > 8 ? L - 8 : 0, L)) return 0;
+    return 1;
+}
+
 static 字符索引项* 查字符索引(const char* 文本) {
     int i;
     for (i = 0; i < 4; i++) {
-        if (字符索引缓存[i].文本 == 文本) return &字符索引缓存[i];
+        if (字符索引缓存[i].文本 == 文本) {
+            return 缓存项有效(文本, &字符索引缓存[i]) ? &字符索引缓存[i] : NULL;
+        }
     }
     return NULL;
 }
 
 static 字符索引项* 建字符索引(const char* 文本) {
     static int 轮 = 0;
-    字符索引项* 项 = &字符索引缓存[轮];
-    轮 = (轮 + 1) & 3;
+    字符索引项* 项 = NULL;
+    int i;
+    int 字节数 = (int)strlen(文本);
+    // 同一地址的陈旧条目优先原位重建，避免它继续占槽并反复触发校验失败
+    for (i = 0; i < 4; i++) {
+        if (字符索引缓存[i].文本 == 文本) { 项 = &字符索引缓存[i]; break; }
+    }
+    if (项 == NULL) {
+        项 = &字符索引缓存[轮];
+        轮 = (轮 + 1) & 3;
+    }
     free(项->偏移);
     项->偏移 = NULL;
     项->文本 = NULL;
-    int 字节数 = (int)strlen(文本);
     int 字符数 = 0;
     int b = 0;
     while (b < 字节数) {
@@ -232,8 +294,8 @@ static 字符索引项* 建字符索引(const char* 文本) {
         字符数++;
     }
     项->偏移 = (int*)malloc((字符数 + 1) * sizeof(int));
+    if (项->偏移 == NULL) return 项;
     b = 0;
-    int i;
     for (i = 0; i < 字符数; i++) {
         项->偏移[i] = b;
         unsigned char c = (unsigned char)文本[b];
@@ -245,6 +307,9 @@ static 字符索引项* 建字符索引(const char* 文本) {
     }
     项->偏移[字符数] = b;
     项->字符数 = 字符数;
+    项->字节数 = 字节数;
+    项->首指纹 = 串指纹(文本, 0, 字节数);
+    项->尾指纹 = 串指纹(文本, 字节数 > 8 ? 字节数 - 8 : 0, 字节数);
     项->文本 = 文本;
     return 项;
 }
@@ -2402,7 +2467,10 @@ int 字符码(const char* 文本, int 位置) {
     if (文本 == NULL) return -1;
     if (位置 < 0) 位置 = 0;   // 与原实现一致：负下标按串首处理
     int 字节位置;
-    字符索引项* 项 = 查字符索引(文本);
+    字符索引项* 项 = NULL;
+    if (!是短串(文本) && !是静态缓冲(文本)) {
+        项 = 查字符索引(文本);
+    }
     if (项 != NULL) {
         if (位置 >= 项->字符数) return -1;
         字节位置 = 项->偏移[位置];
@@ -5530,48 +5598,182 @@ static double q4_0单块点积_avx2(const unsigned char* 块, const float* x) {
 }
 #endif
 
-void 矩阵乘向量块快速(int 量化, const void* 权重基址, int 数据偏移, int 入维, int 出维,
-                     const void* x, int x起, void* y, int y起) {
-    if (量化 != 量化码_Q8_0 && 量化 != 量化码_Q4_0) return;
-    if (入维 <= 0 || 出维 <= 0 || (入维 & 31) != 0) return;
-    const float* xf = (const float*)x + x起;
-    float* yf = (float*)y + y起;
-    int 块数 = 入维 >> 5;
-    size_t 块字节 = (量化 == 量化码_Q8_0) ? 34u : 18u;
-    const unsigned char* 行 = (const unsigned char*)权重基址 + (size_t)数据偏移;
-    int 用avx2 = 0;
-#if defined(__x86_64__) || defined(_M_X64)
-    用avx2 = __builtin_cpu_supports("avx2") ? 1 : 0;
-#endif
-    if (量化 == 量化码_Q8_0) {
-        for (int o = 0; o < 出维; ++o) {
-            const unsigned char* 基 = 行 + (size_t)o * (size_t)块数 * 块字节;
+/* ---- D5-P③：按输出行切分的常驻线程池 ------------------------------------
+ * 每个 token 会调用本内核约 240 次，若每次 CreateThread，线程创建开销将吞掉并行
+ * 收益；故首次并行调用时惰性创建常驻工作线程，用信号量派发任务。
+ * 工作线程只做纯计算（不分配内存、不碰 GC 对象），因此不参与保守 GC 根扫描。
+ * 同一时刻只允许一个并行任务；异常重入时退化为串行执行，保证线程安全。
+ * ---------------------------------------------------------------------- */
+
+typedef struct {
+    int 量化;
+    const unsigned char* 行;
+    int 块数;
+    size_t 块字节;
+    const float* xf;
+    float* yf;
+    int 用avx2;
+    int 行起;
+    int 行止;
+} 矩阵乘分片;
+
+#define 矩阵乘最大工作线程 7
+#define 矩阵乘总线程上限 8
+
+static 矩阵乘分片 池分片[矩阵乘最大工作线程];
+static HANDLE 池任务信号[矩阵乘最大工作线程];
+static HANDLE 池完成信号 = NULL;
+static int 池线程序号[矩阵乘最大工作线程];
+static int 池工作线程数 = 0;
+static volatile int 池退出 = 0;
+static int 池失败 = 0;
+static volatile LONG 池忙 = 0;
+
+static void 矩阵乘行区间(const 矩阵乘分片* p) {
+    if (p->量化 == 量化码_Q8_0) {
+        for (int o = p->行起; o < p->行止; ++o) {
+            const unsigned char* 基 = p->行 + (size_t)o * (size_t)p->块数 * p->块字节;
             double 累 = 0.0;
-            for (int b = 0; b < 块数; ++b) {
-                const unsigned char* 块基 = 基 + (size_t)b * 块字节;
-                const float* xb = xf + b * 32;
+            for (int b = 0; b < p->块数; ++b) {
+                const unsigned char* 块基 = 基 + (size_t)b * p->块字节;
+                const float* xb = p->xf + b * 32;
 #if defined(__x86_64__) || defined(_M_X64)
-                累 += 用avx2 ? q8_0单块点积_avx2(块基, xb) : q8_0单块点积(块基, xb);
+                累 += p->用avx2 ? q8_0单块点积_avx2(块基, xb) : q8_0单块点积(块基, xb);
 #else
                 累 += q8_0单块点积(块基, xb);
 #endif
             }
-            yf[o] = (float)累;
+            p->yf[o] = (float)累;
         }
         return;
     }
-    for (int o = 0; o < 出维; ++o) {
-        const unsigned char* 基 = 行 + (size_t)o * (size_t)块数 * 块字节;
+    for (int o = p->行起; o < p->行止; ++o) {
+        const unsigned char* 基 = p->行 + (size_t)o * (size_t)p->块数 * p->块字节;
         double 累 = 0.0;
-        for (int b = 0; b < 块数; ++b) {
-            const unsigned char* 块基 = 基 + (size_t)b * 块字节;
-            const float* xb = xf + b * 32;
+        for (int b = 0; b < p->块数; ++b) {
+            const unsigned char* 块基 = 基 + (size_t)b * p->块字节;
+            const float* xb = p->xf + b * 32;
 #if defined(__x86_64__) || defined(_M_X64)
-            累 += 用avx2 ? q4_0单块点积_avx2(块基, xb) : q4_0单块点积(块基, xb);
+            累 += p->用avx2 ? q4_0单块点积_avx2(块基, xb) : q4_0单块点积(块基, xb);
 #else
             累 += q4_0单块点积(块基, xb);
 #endif
         }
-        yf[o] = (float)累;
+        p->yf[o] = (float)累;
     }
+}
+
+static int 获取处理器核数(void) {
+#ifdef _WIN32
+    SYSTEM_INFO 信息;
+    GetSystemInfo(&信息);
+    return (int)信息.dwNumberOfProcessors;
+#else
+    long 数 = sysconf(_SC_NPROCESSORS_ONLN);
+    return 数 > 0 ? (int)数 : 1;
+#endif
+}
+
+#ifdef _WIN32
+static unsigned __stdcall 矩阵乘工作线程(void* 参数) {
+#else
+static void* 矩阵乘工作线程(void* 参数) {
+#endif
+    int 序号 = *(int*)参数;
+    for (;;) {
+        if (WaitForSingleObject(池任务信号[序号], INFINITE) != WAIT_OBJECT_0) break;
+        if (池退出) break;
+        矩阵乘行区间(&池分片[序号]);
+        ReleaseSemaphore(池完成信号, 1, NULL);
+    }
+    return 0;
+}
+
+// 返回实际工作线程数（不含主线程）；0 表示只能串行
+static int 池初始化(int 期望工作线程) {
+    if (池失败) return 0;
+    if (池工作线程数 > 0) return 池工作线程数;
+    if (期望工作线程 < 1) 期望工作线程 = 1;
+    if (期望工作线程 > 矩阵乘最大工作线程) 期望工作线程 = 矩阵乘最大工作线程;
+    池完成信号 = CreateSemaphore(NULL, 0, 0x7FFFFFFF, NULL);
+    if (!池完成信号) { 池失败 = 1; return 0; }
+    int 成功 = 0;
+    for (int i = 0; i < 期望工作线程; ++i) {
+        池线程序号[i] = i;
+        池任务信号[i] = CreateSemaphore(NULL, 0, 0x7FFFFFFF, NULL);
+        if (!池任务信号[i]) break;
+#ifdef _WIN32
+        HANDLE 句柄 = (HANDLE)_beginthreadex(NULL, 0, 矩阵乘工作线程, &池线程序号[i], 0, NULL);
+        if (!句柄) break;
+        CloseHandle(句柄);
+#else
+        pthread_t 线程;
+        if (pthread_create(&线程, NULL, 矩阵乘工作线程, &池线程序号[i]) != 0) break;
+        pthread_detach(线程);
+#endif
+        成功++;
+    }
+    池工作线程数 = 成功;
+    if (成功 == 0) { 池失败 = 1; return 0; }
+    return 成功;
+}
+
+void 矩阵乘向量块快速(int 量化, const void* 权重基址, int 数据偏移, int 入维, int 出维,
+                     const void* x, int x起, void* y, int y起) {
+    if (量化 != 量化码_Q8_0 && 量化 != 量化码_Q4_0) return;
+    if (入维 <= 0 || 出维 <= 0 || (入维 & 31) != 0) return;
+    矩阵乘分片 全;
+    全.量化 = 量化;
+    全.块数 = 入维 >> 5;
+    全.块字节 = (量化 == 量化码_Q8_0) ? 34u : 18u;
+    全.行 = (const unsigned char*)权重基址 + (size_t)数据偏移;
+    全.xf = (const float*)x + x起;
+    全.yf = (float*)y + y起;
+    全.用avx2 = 0;
+#if defined(__x86_64__) || defined(_M_X64)
+    全.用avx2 = __builtin_cpu_supports("avx2") ? 1 : 0;
+#endif
+    全.行起 = 0;
+    全.行止 = 出维;
+
+    // 并行条件：工作量足够大（否则调度开销超过收益）、行数够分、且当前无并行任务
+    static int 线程上限 = -1;
+    if (线程上限 < 0) {
+        const char* 文本 = getenv("RYUE_GEMM_THREADS");
+        线程上限 = 0x7FFFFFFF;
+        if (文本 != NULL) {
+            int 值 = atoi(文本);
+            if (值 >= 0) 线程上限 = 值;
+        }
+    }
+    int 工作线程 = 获取处理器核数() - 1;
+    if (工作线程 > 矩阵乘最大工作线程) 工作线程 = 矩阵乘最大工作线程;
+    if (工作线程 > 出维 / 256) 工作线程 = 出维 / 256;
+    if (工作线程 > 线程上限) 工作线程 = 线程上限;
+    long long 工作量 = (long long)全.块数 * (long long)出维;
+    if (工作线程 >= 1 && 工作量 >= 16384 && InterlockedCompareExchange(&池忙, 1, 0) == 0) {
+        int 实际 = 池初始化(工作线程);
+        int 总线程 = 实际 + 1;
+        if (实际 >= 1 && 出维 >= 总线程) {
+            int 每段 = 出维 / 总线程;
+            int 余数 = 出维 % 总线程;
+            int 起 = 0;
+            for (int i = 0; i < 实际; ++i) {
+                int 本段 = 每段 + (i < 余数 ? 1 : 0);
+                池分片[i] = 全;
+                池分片[i].行起 = 起;
+                池分片[i].行止 = 起 + 本段;
+                起 += 本段;
+            }
+            全.行起 = 起;
+            全.行止 = 出维;
+            for (int i = 0; i < 实际; ++i) ReleaseSemaphore(池任务信号[i], 1, NULL);
+            矩阵乘行区间(&全);
+            for (int i = 0; i < 实际; ++i) WaitForSingleObject(池完成信号, INFINITE);
+            InterlockedExchange(&池忙, 0);
+            return;
+        }
+        InterlockedExchange(&池忙, 0);
+    }
+    矩阵乘行区间(&全);
 }
