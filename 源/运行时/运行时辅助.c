@@ -5518,6 +5518,29 @@ int 原子异或(int 句柄, int 值) {
     return (int)InterlockedXor(&原子量->值, (LONG)值);   /* 返回旧值 */
 }
 
+/* ---- 内存级原子（G11-E）----
+ * 直接作用于「基址 + 字节偏移」，供无锁队列 / 共享数组索引使用；
+ * Windows Interlocked* 为全屏障（seq_cst）。32 位，要求 4 字节对齐。 */
+int 原子加地址(void* 基, int 偏移, int 增量) {
+    if (!基) return 0;
+    return (int)InterlockedExchangeAdd((volatile LONG*)((char*)基 + 偏移), (LONG)增量) + 增量;   /* 返回新值 */
+}
+
+int 原子比较交换地址(void* 基, int 偏移, int 期望, int 新值) {
+    if (!基) return 0;
+    return (int)InterlockedCompareExchange((volatile LONG*)((char*)基 + 偏移), (LONG)新值, (LONG)期望);   /* 返回旧值 */
+}
+
+int 原子交换地址(void* 基, int 偏移, int 值) {
+    if (!基) return 0;
+    return (int)InterlockedExchange((volatile LONG*)((char*)基 + 偏移), (LONG)值);   /* 返回旧值 */
+}
+
+int 原子读地址(void* 基, int 偏移) {
+    if (!基) return 0;
+    return (int)InterlockedCompareExchange((volatile LONG*)((char*)基 + 偏移), 0, 0);
+}
+
 /* 全内存屏障（等价 fence seq_cst：此前读写对其他处理器可见后才继续） */
 void 内存屏障() {
     MemoryBarrier();
