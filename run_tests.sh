@@ -43,7 +43,7 @@ case "$(uname -s)" in
         ;;
 esac
 
-# 门禁：全量跑时 Pass 不得低于用例总数，Fail 必须为 0（当前 示例/*.心 共 232 个 + 库发射一致性 1 项 = 233）。
+# 门禁：全量跑时 Pass 不得低于用例总数，Fail 必须为 0（当前 示例/*.心 共 233 个 + 库发射一致性 1 项 = 234）。
 # 约束：本脚本必须单独串行运行——不得与其他编译/回归任务并发（两份 LLVM 工具链
 # 同时压提交内存会触发 MSYS2 fork 半残 + 整机 bugcheck 0xEF，见 守卫 注释）。
 #
@@ -54,7 +54,7 @@ esac
 #
 # 分片用意：单次风险面从 225 例收缩到 1/N；配合 限流运行.ps1 的 Job Object 硬上限
 # （串行执行时作业上限≈单用例上限），一片里的用例作恶只会拖垮这一片，不会拖垮整机。
-MIN_PASS=233
+MIN_PASS=234
 LOG=阶段/回归.log
 
 # 分片参数（变量名用 ASCII：bash 的变量名不保证支持多字节，函数名可以）
@@ -490,7 +490,52 @@ LTO与PGO自测() {
         return 1
     fi
     rm -f 阶段/.裸机.elf 阶段/.裸机.err
-    echo "OK: 裸机（ELF 入口 / 段布局 / 无 libc）"
+
+    # S2：ISA 原语探针（易失读 / 栅栏 / 周期计数）在裸机产物中同样不得引入外部符号。
+    rm -f 阶段/.裸机原语.elf 阶段/.裸机原语.err
+    timeout $TIMEOUT_COMPILE ./日月.exe 测试/裸机/原语.心 阶段/.裸机原语.elf \
+        --裸机 --入口=_start --目标=x86_64-unknown-linux-gnu > /dev/null 2> 阶段/.裸机原语.err
+    if [ ! -f 阶段/.裸机原语.elf ]; then
+        echo "FAIL: 裸机原语（未产出 ELF）"
+        sed 's/\r//' 阶段/.裸机原语.err
+        return 1
+    fi
+    if [ -n "$(llvm-nm --undefined-only 阶段/.裸机原语.elf)" ]; then
+        echo "FAIL: 裸机原语（存在未定义符号，ISA 原语未完全内联）"
+        llvm-nm --undefined-only 阶段/.裸机原语.elf | sed 's/\r//'
+        return 1
+    fi
+    rm -f 阶段/.裸机原语.elf 阶段/.裸机原语.err
+    echo "OK: 裸机（ELF 入口 / 段布局 / 无 libc / ISA 原语）"
+    return 0
+}
+
+# S2：ISA 原语双链自测——宿主链 引导.exe 对同一探针的输出须与 .期望 一致
+# （自举链 日月.exe 由 示例/ISA原语测试.心 的常规用例覆盖）。
+# 计入门禁（失败即 Fail+1），但不计入 Pass（Pass 只统计 示例/*.心）。
+ISA原语双链自测() {
+    rm -f 阶段/.isa_宿主.exe 阶段/.isa_宿主.err 阶段/.isa_宿主.out
+    timeout $TIMEOUT_COMPILE ./引导.exe 示例/ISA原语测试.心 阶段/.isa_宿主.exe \
+        > /dev/null 2> 阶段/.isa_宿主.err
+    if [ ! -f 阶段/.isa_宿主.exe ]; then
+        echo "FAIL: ISA原语（宿主链未产出可执行文件）"
+        sed 's/\r//' 阶段/.isa_宿主.err
+        return 1
+    fi
+    timeout $TIMEOUT_RUN 阶段/.isa_宿主.exe > 阶段/.isa_宿主.out 2>&1
+    rc_run=$?
+    if [ $rc_run -eq 124 ]; then
+        echo "FAIL: ISA原语（宿主链运行超时）"
+        return 1
+    fi
+    actual=$(sed 's/\r//' 阶段/.isa_宿主.out)
+    expected=$(sed 's/\r//' 示例/ISA原语测试.期望)
+    rm -f 阶段/.isa_宿主.exe 阶段/.isa_宿主.err 阶段/.isa_宿主.out
+    if [ "$actual" != "$expected" ]; then
+        echo "FAIL: ISA原语（宿主链输出不匹配）"
+        return 1
+    fi
+    echo "OK: ISA原语（双链一致）"
     return 0
 }
 
@@ -651,6 +696,10 @@ EOF
     if ! 裸机自测; then
         FAIL=$((FAIL + 1))
         FAIL_LIST="$FAIL_LIST 裸机"
+    fi
+    if ! ISA原语双链自测; then
+        FAIL=$((FAIL + 1))
+        FAIL_LIST="$FAIL_LIST ISA双链"
     fi
     if ! LTO与PGO自测; then
         FAIL=$((FAIL + 1))
