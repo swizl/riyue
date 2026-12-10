@@ -541,7 +541,32 @@ LTO与PGO自测() {
         return 1
     fi
     rm -f 阶段/.裸机启动.elf 阶段/.裸机启动.err
-    echo "OK: 裸机（ELF 入口 / 段布局 / 无 libc / ISA 原语 / 启动代码）"
+
+    # S7：ISR 上下文 ABI——`@中断` 注解在 x86 目标发射 x86_intrcc（函数返回用 iretq，而非 retq）。
+    rm -f 阶段/.裸机中断.elf 阶段/.裸机中断.err 阶段/.裸机中断.dis
+    timeout $TIMEOUT_COMPILE ./日月.exe 测试/裸机/中断.心 阶段/.裸机中断.elf \
+        --启动 --链接脚本=测试/裸机/启动.ld --目标=x86_64-unknown-linux-gnu > /dev/null 2> 阶段/.裸机中断.err
+    if [ ! -f 阶段/.裸机中断.elf ]; then
+        echo "FAIL: 裸机中断（未产出 ELF）"
+        sed 's/\r//' 阶段/.裸机中断.err
+        return 1
+    fi
+    if ! llvm-nm 阶段/.裸机中断.elf | grep -q -F "时钟中断"; then
+        echo "FAIL: 裸机中断（产物缺少 @中断 函数 时钟中断）"
+        return 1
+    fi
+    llvm-objdump -d 阶段/.裸机中断.elf 2>/dev/null | sed 's/\r//' > 阶段/.裸机中断.dis
+    if ! grep -q -F "iretq" 阶段/.裸机中断.dis; then
+        echo "FAIL: 裸机中断（@中断 未生成 x86_intrcc / iretq）"
+        return 1
+    fi
+    if [ -n "$(llvm-nm --undefined-only 阶段/.裸机中断.elf)" ]; then
+        echo "FAIL: 裸机中断（存在未定义符号）"
+        llvm-nm --undefined-only 阶段/.裸机中断.elf | sed 's/\r//'
+        return 1
+    fi
+    rm -f 阶段/.裸机中断.elf 阶段/.裸机中断.err 阶段/.裸机中断.dis
+    echo "OK: 裸机（ELF 入口 / 段布局 / 无 libc / ISA 原语 / 启动代码 / 中断 ABI）"
     return 0
 }
 
