@@ -570,6 +570,88 @@ LTO与PGO自测() {
     return 0
 }
 
+# S7 调用约定标注自测：`@约定("名")` → LLVM CallingConv（c / stdcall / fastcall / thiscall / vectorcall）。
+# 判据：① 自举链 .ll 的定义行与调用行均带同一 cc 关键字（x86-32 下不一致会导致误清栈）；
+#       ② 产物运行输出 78（16 + 26 + 36，参数与返回值仍正确）；
+#       ③ 未知约定名报 C022 且不产生产物；④ 宿主链 引导.exe 对同一探针同样发射 cc 关键字。
+# 计入门禁（失败即 Fail+1），但不计入 Pass（Pass 只统计 示例/*.心）。
+调用约定自测() {
+    rm -f 阶段/.cc_自举.ll 阶段/.cc_自举.exe 阶段/.cc_自举.exe.ll 阶段/.cc_自举.exe.bc 阶段/.cc_自举.err
+    rm -f 阶段/.cc_宿主.ll 阶段/.cc_宿主.err 阶段/.cc_错.心 阶段/.cc_错.ll 阶段/.cc_错.err
+    timeout $TIMEOUT_COMPILE ./日月.exe 测试/ABI/调用约定.心 阶段/.cc_自举.ll > /dev/null 2> 阶段/.cc_自举.err
+    if [ ! -f 阶段/.cc_自举.ll ]; then
+        echo "FAIL: 调用约定（自举链未产出 .ll）"
+        sed 's/\r//' 阶段/.cc_自举.err
+        return 1
+    fi
+    for kw in x86_stdcallcc x86_fastcallcc x86_vectorcallcc; do
+        if ! grep -q -E "^定义 .*$kw " 阶段/.cc_自举.ll; then
+            echo "FAIL: 调用约定（自举链定义行缺少 $kw）"
+            grep -F "定义" 阶段/.cc_自举.ll | sed 's/\r//'
+            return 1
+        fi
+        if ! grep -q -F "调用 $kw " 阶段/.cc_自举.ll; then
+            echo "FAIL: 调用约定（自举链调用行缺少 $kw）"
+            grep -F "调用" 阶段/.cc_自举.ll | sed 's/\r//'
+            return 1
+        fi
+    done
+    timeout $TIMEOUT_COMPILE ./日月.exe 测试/ABI/调用约定.心 阶段/.cc_自举.exe > /dev/null 2>> 阶段/.cc_自举.err
+    if [ ! -f 阶段/.cc_自举.exe ]; then
+        echo "FAIL: 调用约定（自举链未产出可执行文件）"
+        sed 's/\r//' 阶段/.cc_自举.err
+        return 1
+    fi
+    actual=$(timeout $TIMEOUT_RUN 阶段/.cc_自举.exe 2>/dev/null | sed 's/\r//')
+    if [ "$actual" != "78" ]; then
+        echo "FAIL: 调用约定（自举链输出不匹配：$actual）"
+        return 1
+    fi
+    cat > 阶段/.cc_错.心 <<'EOF'
+@约定("巴比")
+函数 (基:整数)甲(0 = 结果:整数) {
+    基 + 1 = 结果;
+}
+
+函数 主程序 {
+    (1)甲 = 值;
+    (值)打印;
+}
+EOF
+    timeout $TIMEOUT_COMPILE ./日月.exe 阶段/.cc_错.心 阶段/.cc_错.ll > /dev/null 2> 阶段/.cc_错.err
+    if [ -f 阶段/.cc_错.ll ]; then
+        echo "FAIL: 调用约定（未知约定名仍产生产物）"
+        return 1
+    fi
+    if ! grep -q -F "错误[C022]" 阶段/.cc_错.err; then
+        echo "FAIL: 调用约定（未知约定名未报 C022）"
+        sed 's/\r//' 阶段/.cc_错.err
+        return 1
+    fi
+    timeout $TIMEOUT_COMPILE ./引导.exe 测试/ABI/调用约定.心 阶段/.cc_宿主.ll > /dev/null 2> 阶段/.cc_宿主.err
+    if [ ! -f 阶段/.cc_宿主.ll ]; then
+        echo "FAIL: 调用约定（宿主链未产出 .ll）"
+        sed 's/\r//' 阶段/.cc_宿主.err
+        return 1
+    fi
+    for kw in x86_stdcallcc x86_fastcallcc x86_vectorcallcc; do
+        if ! grep -q -E "^定义 .*$kw " 阶段/.cc_宿主.ll; then
+            echo "FAIL: 调用约定（宿主链定义行缺少 $kw）"
+            grep -F "定义" 阶段/.cc_宿主.ll | sed 's/\r//'
+            return 1
+        fi
+        if ! grep -q -F "调用 $kw " 阶段/.cc_宿主.ll; then
+            echo "FAIL: 调用约定（宿主链调用行缺少 $kw）"
+            grep -F "调用" 阶段/.cc_宿主.ll | sed 's/\r//'
+            return 1
+        fi
+    done
+    rm -f 阶段/.cc_自举.ll 阶段/.cc_自举.exe 阶段/.cc_自举.exe.ll 阶段/.cc_自举.exe.bc 阶段/.cc_自举.err
+    rm -f 阶段/.cc_宿主.ll 阶段/.cc_宿主.err 阶段/.cc_错.心 阶段/.cc_错.ll 阶段/.cc_错.err
+    echo "OK: 调用约定（自举链 + 宿主链：定义/调用点 cc 一致 + C022）"
+    return 0
+}
+
 # S2：ISA 原语双链自测——宿主链 引导.exe 对同一探针的输出须与 .期望 一致
 # （自举链 日月.exe 由 示例/ISA原语测试.心 的常规用例覆盖）。
 # 计入门禁（失败即 Fail+1），但不计入 Pass（Pass 只统计 示例/*.心）。
@@ -756,6 +838,10 @@ EOF
     if ! 裸机自测; then
         FAIL=$((FAIL + 1))
         FAIL_LIST="$FAIL_LIST 裸机"
+    fi
+    if ! 调用约定自测; then
+        FAIL=$((FAIL + 1))
+        FAIL_LIST="$FAIL_LIST 调用约定"
     fi
     if ! ISA原语双链自测; then
         FAIL=$((FAIL + 1))

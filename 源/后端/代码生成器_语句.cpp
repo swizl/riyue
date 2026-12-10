@@ -46,40 +46,61 @@ LLVM值* 代码生成器::创建调用(LLVM函数* 函数, llvm::ArrayRef<LLVM�
     如果 (当前异常处理块 && 函数) {
         基本块* 正常块 = 创建基本块(上下文, "invoke_ok", 获取插入块(*构建器)->getParent());
         自动 结果 = 构建器->CreateInvoke(函数->getFunctionType(), 函数, 正常块, 当前异常处理块, 参数, 名称);
+        如果 (函数->getCallingConv() != llvm::CallingConv::C) 结果->setCallingConv(函数->getCallingConv());
         设置插入点(*构建器, 正常块);
         归返 结果;
     }
-    归返 构建器->CreateCall(函数, 参数, 名称);
+    自动 调用 = 构建器->CreateCall(函数, 参数, 名称);
+    // S7：调用点继承 callee 的调用约定（`@约定` / `@中断`）；x86-32 下 cc 不一致会导致清栈错误。
+    如果 (函数->getCallingConv() != llvm::CallingConv::C) 调用->setCallingConv(函数->getCallingConv());
+    归返 调用;
 }
 
 LLVM值* 代码生成器::创建调用(函数被调用者 函数, llvm::ArrayRef<LLVM值*> 参数, 恒常 文本& 名称) {
     如果 (当前异常处理块) {
         基本块* 正常块 = 创建基本块(上下文, "invoke_ok", 获取插入块(*构建器)->getParent());
         自动 结果 = 构建器->CreateInvoke(函数, 正常块, 当前异常处理块, 参数, 名称);
+        如果 (自动* 被调 = LLVM动态转换<LLVM函数>(函数.getCallee())) {
+            如果 (被调->getCallingConv() != llvm::CallingConv::C) 结果->setCallingConv(被调->getCallingConv());
+        }
         设置插入点(*构建器, 正常块);
         归返 结果;
     }
-    归返 构建器->CreateCall(函数, 参数, 名称);
+    自动 调用 = 构建器->CreateCall(函数, 参数, 名称);
+    如果 (自动* 被调 = llvm::dyn_cast<LLVM函数>(函数.getCallee())) {
+        如果 (被调->getCallingConv() != llvm::CallingConv::C) 调用->setCallingConv(被调->getCallingConv());
+    }
+    归返 调用;
 }
 
 LLVM值* 代码生成器::创建调用无返回(LLVM函数* 函数, llvm::ArrayRef<LLVM值*> 参数) {
     如果 (当前异常处理块 && 函数) {
         基本块* 正常块 = 创建基本块(上下文, "invoke_ok", 获取插入块(*构建器)->getParent());
         自动 结果 = 构建器->CreateInvoke(函数->getFunctionType(), 函数, 正常块, 当前异常处理块, 参数);
+        如果 (函数->getCallingConv() != llvm::CallingConv::C) 结果->setCallingConv(函数->getCallingConv());
         设置插入点(*构建器, 正常块);
         归返 结果;
     }
-    归返 构建器->CreateCall(函数, 参数);
+    自动 调用 = 构建器->CreateCall(函数, 参数);
+    如果 (函数->getCallingConv() != llvm::CallingConv::C) 调用->setCallingConv(函数->getCallingConv());
+    归返 调用;
 }
 
 LLVM值* 代码生成器::创建调用无返回(函数被调用者 函数, llvm::ArrayRef<LLVM值*> 参数) {
     如果 (当前异常处理块) {
         基本块* 正常块 = 创建基本块(上下文, "invoke_ok", 获取插入块(*构建器)->getParent());
         自动 结果 = 构建器->CreateInvoke(函数, 正常块, 当前异常处理块, 参数);
+        如果 (自动* 被调 = LLVM动态转换<LLVM函数>(函数.getCallee())) {
+            如果 (被调->getCallingConv() != llvm::CallingConv::C) 结果->setCallingConv(被调->getCallingConv());
+        }
         设置插入点(*构建器, 正常块);
         归返 结果;
     }
-    归返 构建器->CreateCall(函数, 参数);
+    自动 调用 = 构建器->CreateCall(函数, 参数);
+    如果 (自动* 被调 = llvm::dyn_cast<LLVM函数>(函数.getCallee())) {
+        如果 (被调->getCallingConv() != llvm::CallingConv::C) 调用->setCallingConv(被调->getCallingConv());
+    }
+    归返 调用;
 }
 
 LLVM值* 代码生成器::创建间接调用(函数类型* 类型, LLVM值* 指针, llvm::ArrayRef<LLVM值*> 参数, 恒常 文本& 名称) {

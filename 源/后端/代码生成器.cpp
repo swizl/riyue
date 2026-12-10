@@ -1182,14 +1182,24 @@ LLVM函数* 代码生成器::确保函数签名(恒常 函数& 函数,
                                   恒常 哈希映射<文本, 文本>* 类型替换,
                                   恒常 文本& 覆盖函数名) {
     恒常 文本& 本函数名 = 覆盖函数名.empty() ? 函数.名称 : 覆盖函数名;
-    // S7：`@中断` 注解 —— ISR 上下文 ABI。x86 目标用 x86_intrcc（返回 iretq）；
-    // 其余目标暂不改变调用约定（中断 ABI 后续项再补）。
+    // S7：`@中断`（ISR 上下文 ABI）与 `@约定("名")`（通用调用约定标注）。
+    // x86 目标用 x86_intrcc（返回 iretq）；其余目标暂不改变调用约定。
     // 注意：签名预声明早于 模块->setTargetTriple，故按 `--目标=` / 宿主默认三元组判定。
-    恒常 文本 中断ABI目标 = 目标三元组覆盖.empty() ? llvm::sys::getDefaultTargetTriple() : 目标三元组覆盖;
-    自动 应用中断调用约定 = [&](LLVM函数* 目标) {
+    恒常 文本 ABI目标 = 目标三元组覆盖.empty() ? llvm::sys::getDefaultTargetTriple() : 目标三元组覆盖;
+    恒常 真假型 ABI目标为x86 = ABI目标.find("x86") != 文本::npos;
+    自动 应用ABI调用约定 = [&](LLVM函数* 目标) {
         循环 (恒常 自动& 注解项 : 函数.注解列表) {
-            如果 (注解项.名称 == "中断" && 中断ABI目标.find("x86") != 文本::npos) {
-                目标->setCallingConv(llvm::CallingConv::X86_INTR);
+            如果 (注解项.名称 == "中断") {
+                如果 (ABI目标为x86) 目标->setCallingConv(llvm::CallingConv::X86_INTR);
+            } 否则 如果 (注解项.名称 == "约定") {
+                如果 (!ABI目标为x86) 继续;  // x86 专用约定：其他目标保持默认
+                恒常 文本 约定名 = 注解项.参数.empty() ? 文本{} : 注解项.参数[0];
+                如果 (约定名 == "c") 目标->setCallingConv(llvm::CallingConv::C);
+                否则 如果 (约定名 == "stdcall") 目标->setCallingConv(llvm::CallingConv::X86_StdCall);
+                否则 如果 (约定名 == "fastcall") 目标->setCallingConv(llvm::CallingConv::X86_FastCall);
+                否则 如果 (约定名 == "thiscall") 目标->setCallingConv(llvm::CallingConv::X86_ThisCall);
+                否则 如果 (约定名 == "vectorcall") 目标->setCallingConv(llvm::CallingConv::X86_VectorCall);
+                否则 抛出 运行时异常("错误[C022]: 未知调用约定: " + 约定名 + "（函数 '" + 函数.名称 + "'；支持 c / stdcall / fastcall / thiscall / vectorcall）");
             }
         }
     };
@@ -1201,7 +1211,7 @@ LLVM函数* 代码生成器::确保函数签名(恒常 函数& 函数,
         如果 (动态库 || 函数.是否导出) {
             llvm函数->setDLLStorageClass(llvm::GlobalValue::DLLExportStorageClass);
         }
-        应用中断调用约定(llvm函数);
+        应用ABI调用约定(llvm函数);
         归返 llvm函数;
     }
     自动 解析类型名 = [&](恒常 文本& 名) -> 文本 {
@@ -1228,7 +1238,7 @@ LLVM函数* 代码生成器::确保函数签名(恒常 函数& 函数,
     类型* 返回LLVM类型 = 计算返回类型(上下文, 函数.返回值列表, [&](恒常 文本& t) { 归返 类型名到LLVM类型(解析类型名(t)); });
     函数类型* 函数类型 = 获取函数类型(返回LLVM类型, 参数类型, 假值);
     LLVM函数* 新函数 = 创建函数(函数类型, llvm::Function::ExternalLinkage, 本函数名, *模块);
-    应用中断调用约定(新函数);
+    应用ABI调用约定(新函数);
     // 阶段5E：Windows 动态库产物，或本函数带 `导出` 标记时，发 DLL导出 存储类。
     如果 (动态库 || 函数.是否导出) {
         新函数->setDLLStorageClass(llvm::GlobalValue::DLLExportStorageClass);
