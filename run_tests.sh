@@ -506,7 +506,42 @@ LTO与PGO自测() {
         return 1
     fi
     rm -f 阶段/.裸机原语.elf 阶段/.裸机原语.err
-    echo "OK: 裸机（ELF 入口 / 段布局 / 无 libc / ISA 原语）"
+
+    # S5：启动代码生成（--启动）——编译器发射 _start（清 .bss → 调用 主程序 → 停机自旋），
+    # 链接脚本提供 __bss_start / __bss_end；用户不再手写 _start。
+    rm -f 阶段/.裸机启动.elf 阶段/.裸机启动.err
+    timeout $TIMEOUT_COMPILE ./日月.exe 测试/裸机/启动.心 阶段/.裸机启动.elf \
+        --启动 --链接脚本=测试/裸机/启动.ld --目标=x86_64-unknown-linux-gnu > /dev/null 2> 阶段/.裸机启动.err
+    if [ ! -f 阶段/.裸机启动.elf ]; then
+        echo "FAIL: 裸机启动（未产出 ELF）"
+        sed 's/\r//' 阶段/.裸机启动.err
+        return 1
+    fi
+    if ! llvm-readelf -h 阶段/.裸机启动.elf | grep -q -F "EXEC (Executable file)"; then
+        echo "FAIL: 裸机启动（产物不是 ELF 可执行文件）"
+        return 1
+    fi
+    entry=$(llvm-readelf -h 阶段/.裸机启动.elf | sed -n 's/.*Entry point address: *0x\([0-9A-Fa-f]*\).*/\1/p')
+    start=$(llvm-nm 阶段/.裸机启动.elf | awk '$3 == "_start" { print $1; exit }')
+    if [ -z "$entry" ] || [ -z "$start" ] || [ $((0x$entry)) -ne $((0x$start)) ]; then
+        echo "FAIL: 裸机启动（入口不是编译器生成的 _start：entry=$entry start=$start）"
+        return 1
+    fi
+    if ! llvm-nm 阶段/.裸机启动.elf | grep -q -F "主程序"; then
+        echo "FAIL: 裸机启动（产物缺少用户入口 主程序）"
+        return 1
+    fi
+    if [ -n "$(llvm-nm --undefined-only 阶段/.裸机启动.elf)" ]; then
+        echo "FAIL: 裸机启动（存在未定义符号，__bss_start / __bss_end 未被链接脚本提供？）"
+        llvm-nm --undefined-only 阶段/.裸机启动.elf | sed 's/\r//'
+        return 1
+    fi
+    if ! llvm-readelf -S 阶段/.裸机启动.elf | grep -q -F ".bss"; then
+        echo "FAIL: 裸机启动（产物缺少 .bss 段）"
+        return 1
+    fi
+    rm -f 阶段/.裸机启动.elf 阶段/.裸机启动.err
+    echo "OK: 裸机（ELF 入口 / 段布局 / 无 libc / ISA 原语 / 启动代码）"
     return 0
 }
 
