@@ -450,6 +450,50 @@ LTO与PGO自测() {
     return 0
 }
 
+# S1 裸机（freestanding）产物链自测：--裸机 / --入口= / --链接脚本= 直出可烧录 ELF。
+# 判据：ELF 可执行（无 INTERP / DYNAMIC）、入口 = _start、.text 起点 = 链接脚本指定值、
+# 无未定义符号（证明未链入 libc / 宿主运行时）。
+# 计入门禁（失败即 Fail+1），但不计入 Pass（Pass 只统计 示例/*.心）。
+裸机自测() {
+    rm -f 阶段/.裸机.elf 阶段/.裸机.err
+    timeout $TIMEOUT_COMPILE ./日月.exe 测试/裸机/最小.心 阶段/.裸机.elf \
+        --裸机 --入口=_start --链接脚本=测试/裸机/链接.ld \
+        --目标=x86_64-unknown-linux-gnu > /dev/null 2> 阶段/.裸机.err
+    if [ ! -f 阶段/.裸机.elf ]; then
+        echo "FAIL: 裸机（未产出 ELF）"
+        sed 's/\r//' 阶段/.裸机.err
+        return 1
+    fi
+    if ! llvm-readelf -h 阶段/.裸机.elf | grep -q -F "EXEC (Executable file)"; then
+        echo "FAIL: 裸机（产物不是 ELF 可执行文件）"
+        llvm-readelf -h 阶段/.裸机.elf | sed 's/\r//'
+        return 1
+    fi
+    if llvm-readelf -l 阶段/.裸机.elf | grep -q -E "INTERP|DYNAMIC"; then
+        echo "FAIL: 裸机（产物含动态链接段）"
+        return 1
+    fi
+    if ! llvm-readelf -S 阶段/.裸机.elf | grep -F ".text" | grep -q -F "0000000000100000"; then
+        echo "FAIL: 裸机（.text 未落在链接脚本指定的 0x100000）"
+        llvm-readelf -S 阶段/.裸机.elf | grep -F ".text" | sed 's/\r//'
+        return 1
+    fi
+    entry=$(llvm-readelf -h 阶段/.裸机.elf | sed -n 's/.*Entry point address: *0x\([0-9A-Fa-f]*\).*/\1/p')
+    start=$(llvm-nm 阶段/.裸机.elf | awk '$3 == "_start" { print $1; exit }')
+    if [ -z "$entry" ] || [ -z "$start" ] || [ $((0x$entry)) -ne $((0x$start)) ]; then
+        echo "FAIL: 裸机（入口不是 _start：entry=$entry start=$start）"
+        return 1
+    fi
+    if [ -n "$(llvm-nm --undefined-only 阶段/.裸机.elf)" ]; then
+        echo "FAIL: 裸机（存在未定义符号，疑似链入 libc / 运行时）"
+        llvm-nm --undefined-only 阶段/.裸机.elf | sed 's/\r//'
+        return 1
+    fi
+    rm -f 阶段/.裸机.elf 阶段/.裸机.err
+    echo "OK: 裸机（ELF 入口 / 段布局 / 无 libc）"
+    return 0
+}
+
 # 错误诊断自测（改进计划 Task 3.4）：语义 / 语法 / 入口 / 导入 / 档位五类错误
 # 须给出带错误码的诊断，且编译失败时不留中间产物。判据在 测试/错误诊断测试.sh。
 # 计入门禁（失败即 Fail+1），但不计入 Pass（Pass 只统计 示例/*.心）。
@@ -603,6 +647,10 @@ EOF
     if ! 析构IR自测; then
         FAIL=$((FAIL + 1))
         FAIL_LIST="$FAIL_LIST 析构IR"
+    fi
+    if ! 裸机自测; then
+        FAIL=$((FAIL + 1))
+        FAIL_LIST="$FAIL_LIST 裸机"
     fi
     if ! LTO与PGO自测; then
         FAIL=$((FAIL + 1))
