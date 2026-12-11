@@ -587,7 +587,58 @@ LTO与PGO自测() {
         return 1
     fi
     rm -f 阶段/.裸机中断.elf 阶段/.裸机中断.err 阶段/.裸机中断.dis 阶段/.裸机中断.ll
-    echo "OK: 裸机（ELF 入口 / 段布局 / 无 libc / ISA 原语 / 启动代码 / 中断包装 ABI）"
+
+    # S7：中断向量表 / 门安装——`安装中断门(向量号, &中断函数)` 按 x86_64 中断门布局
+    # 写入编译器发射的 中断向量表（256×16 字节、16 字节对齐、外部可见，供 lidt 存根引用）。
+    rm -f 阶段/.裸机中断表.ll 阶段/.裸机中断表.elf 阶段/.裸机中断表.err 阶段/.裸机中断表.dis
+    timeout $TIMEOUT_COMPILE ./日月.exe 测试/裸机/中断表.心 阶段/.裸机中断表.ll \
+        --裸机 --目标=x86_64-unknown-linux-gnu > /dev/null 2> 阶段/.裸机中断表.err
+    if [ ! -f 阶段/.裸机中断表.ll ]; then
+        echo "FAIL: 裸机中断表（未产出 .ll）"
+        sed 's/\r//' 阶段/.裸机中断表.err
+        return 1
+    fi
+    if ! grep -q -F "@中断向量表 = 全局 [256 个 [16 个 整数8]] 零初始化, 对齐 16" 阶段/.裸机中断表.ll; then
+        echo "FAIL: 裸机中断表（未发射 256×16 字节、16 字节对齐的门表）"
+        grep -F "中断向量表" 阶段/.裸机中断表.ll | sed 's/\r//'
+        return 1
+    fi
+    if ! grep -q -F "定义 内部 空类型 @安装中断门(整数32 %向量, 指针 %处理)" 阶段/.裸机中断表.ll; then
+        echo "FAIL: 裸机中断表（缺少 安装中断门 定义）"
+        return 1
+    fi
+    if ! grep -q -F "156130651144192" 阶段/.裸机中断表.ll || ! grep -q -F "524288" 阶段/.裸机中断表.ll; then
+        echo "FAIL: 裸机中断表（门描述符常量缺失：段选择子 0x08 / 类型属性 0x8E）"
+        return 1
+    fi
+    if ! grep -q -F "调用 空类型 (整数32, 指针) @安装中断门(" 阶段/.裸机中断表.ll; then
+        echo "FAIL: 裸机中断表（主程序未调用 安装中断门）"
+        return 1
+    fi
+    timeout $TIMEOUT_COMPILE ./日月.exe 测试/裸机/中断表.心 阶段/.裸机中断表.elf \
+        --启动 --链接脚本=测试/裸机/启动.ld --目标=x86_64-unknown-linux-gnu > /dev/null 2>> 阶段/.裸机中断表.err
+    if [ ! -f 阶段/.裸机中断表.elf ]; then
+        echo "FAIL: 裸机中断表（未产出 ELF）"
+        sed 's/\r//' 阶段/.裸机中断表.err
+        return 1
+    fi
+    if ! llvm-nm -S 阶段/.裸机中断表.elf | grep -q -E "0000000000001000 [A-Za-z] 中断向量表$"; then
+        echo "FAIL: 裸机中断表（产物缺少 4096 字节的 中断向量表 符号）"
+        llvm-nm -S 阶段/.裸机中断表.elf | sed 's/\r//'
+        return 1
+    fi
+    llvm-objdump -d 阶段/.裸机中断表.elf 2>/dev/null | sed 's/\r//' > 阶段/.裸机中断表.dis
+    if ! grep -q -F "iretq" 阶段/.裸机中断表.dis; then
+        echo "FAIL: 裸机中断表（中断入口未生成 x86_intrcc / iretq）"
+        return 1
+    fi
+    if [ -n "$(llvm-nm --undefined-only 阶段/.裸机中断表.elf)" ]; then
+        echo "FAIL: 裸机中断表（存在未定义符号）"
+        llvm-nm --undefined-only 阶段/.裸机中断表.elf | sed 's/\r//'
+        return 1
+    fi
+    rm -f 阶段/.裸机中断表.ll 阶段/.裸机中断表.elf 阶段/.裸机中断表.err 阶段/.裸机中断表.dis
+    echo "OK: 裸机（ELF 入口 / 段布局 / 无 libc / ISA 原语 / 启动代码 / 中断包装 ABI / 中断向量表）"
     return 0
 }
 
