@@ -43,7 +43,7 @@ case "$(uname -s)" in
         ;;
 esac
 
-# 门禁：全量跑时 Pass 不得低于用例总数，Fail 必须为 0（当前 示例/*.心 共 234 个 + 库发射一致性 1 项 = 235）。
+# 门禁：全量跑时 Pass 不得低于用例总数，Fail 必须为 0（当前 示例/*.心 共 235 个 + 库发射一致性 1 项 = 236）。
 # 约束：本脚本必须单独串行运行——不得与其他编译/回归任务并发（两份 LLVM 工具链
 # 同时压提交内存会触发 MSYS2 fork 半残 + 整机 bugcheck 0xEF，见 守卫 注释）。
 #
@@ -54,7 +54,7 @@ esac
 #
 # 分片用意：单次风险面从 225 例收缩到 1/N；配合 限流运行.ps1 的 Job Object 硬上限
 # （串行执行时作业上限≈单用例上限），一片里的用例作恶只会拖垮这一片，不会拖垮整机。
-MIN_PASS=235
+MIN_PASS=236
 LOG=阶段/回归.log
 
 # 分片参数（变量名用 ASCII：bash 的变量名不保证支持多字节，函数名可以）
@@ -759,6 +759,98 @@ ABI导出自测() {
     return 0
 }
 
+# S7 非局部跳转自测（setjmp / 长跳转）：
+# 判据：① 自举链 日月.exe 编译 示例/跳转测试.心 并运行，输出与 .期望 一致（长跳穿两层帧返回 42）；
+#       ② 宿主链 引导.exe 对同一探针输出一致（双链语义同步）；
+#       ③ 裸机 x86_64：.ll 含 module asm（ry_savejmp / ry_longjmp）、ELF 两符号可见且无未定义符号；
+#       ④ 裸机非 x86 目标使用 设跳点 报 C024 且不产生产物。
+# 计入门禁（失败即 Fail+1），但不计入 Pass（Pass 只统计 示例/*.心）。
+跳转自测() {
+    rm -f 阶段/.jmp_自举.exe 阶段/.jmp_自举.err 阶段/.jmp_自举.out
+    timeout $TIMEOUT_COMPILE ./日月.exe 示例/跳转测试.心 阶段/.jmp_自举.exe > /dev/null 2> 阶段/.jmp_自举.err
+    if [ ! -f 阶段/.jmp_自举.exe ]; then
+        echo "FAIL: 跳转（自举链未产出可执行文件）"
+        sed 's/\r//' 阶段/.jmp_自举.err
+        return 1
+    fi
+    timeout $TIMEOUT_RUN 阶段/.jmp_自举.exe 2>/dev/null | sed 's/\r//' > 阶段/.jmp_自举.out
+    if ! diff -q 阶段/.jmp_自举.out 示例/跳转测试.期望 > /dev/null 2>&1; then
+        echo "FAIL: 跳转（自举链输出不匹配）"
+        cat 阶段/.jmp_自举.out
+        return 1
+    fi
+
+    rm -f 阶段/.jmp_宿主.exe 阶段/.jmp_宿主.err 阶段/.jmp_宿主.out
+    timeout $TIMEOUT_COMPILE ./引导.exe 示例/跳转测试.心 阶段/.jmp_宿主.exe > /dev/null 2> 阶段/.jmp_宿主.err
+    if [ ! -f 阶段/.jmp_宿主.exe ]; then
+        echo "FAIL: 跳转（宿主链未产出可执行文件）"
+        sed 's/\r//' 阶段/.jmp_宿主.err
+        return 1
+    fi
+    timeout $TIMEOUT_RUN 阶段/.jmp_宿主.exe 2>/dev/null | sed 's/\r//' > 阶段/.jmp_宿主.out
+    if ! diff -q 阶段/.jmp_宿主.out 示例/跳转测试.期望 > /dev/null 2>&1; then
+        echo "FAIL: 跳转（宿主链输出不匹配）"
+        cat 阶段/.jmp_宿主.out
+        return 1
+    fi
+
+    rm -f 阶段/.jmp_裸机.ll 阶段/.jmp_裸机.elf 阶段/.jmp_裸机.err
+    timeout $TIMEOUT_COMPILE ./日月.exe 测试/裸机/跳转.心 阶段/.jmp_裸机.ll \
+        --裸机 --目标=x86_64-unknown-linux-gnu > /dev/null 2> 阶段/.jmp_裸机.err
+    if [ ! -f 阶段/.jmp_裸机.ll ]; then
+        echo "FAIL: 跳转（裸机链未产出 .ll）"
+        sed 's/\r//' 阶段/.jmp_裸机.err
+        return 1
+    fi
+    if ! grep -q -F "module asm \".globl ry_savejmp\"" 阶段/.jmp_裸机.ll \
+        || ! grep -q -F "module asm \".globl ry_longjmp\"" 阶段/.jmp_裸机.ll; then
+        echo "FAIL: 跳转（裸机 .ll 缺少内联汇编 ry_savejmp / ry_longjmp）"
+        grep -F "module asm" 阶段/.jmp_裸机.ll | sed 's/\r//'
+        return 1
+    fi
+    if ! grep -q -F "调用 整数32 (指针) @ry_savejmp(" 阶段/.jmp_裸机.ll; then
+        echo "FAIL: 跳转（裸机主程序未调用 ry_savejmp）"
+        return 1
+    fi
+    timeout $TIMEOUT_COMPILE ./日月.exe 测试/裸机/跳转.心 阶段/.jmp_裸机.elf \
+        --启动 --链接脚本=测试/裸机/启动.ld --目标=x86_64-unknown-linux-gnu > /dev/null 2>> 阶段/.jmp_裸机.err
+    if [ ! -f 阶段/.jmp_裸机.elf ]; then
+        echo "FAIL: 跳转（裸机未产出 ELF）"
+        sed 's/\r//' 阶段/.jmp_裸机.err
+        return 1
+    fi
+    if ! llvm-nm 阶段/.jmp_裸机.elf | grep -q -F "ry_savejmp" \
+        || ! llvm-nm 阶段/.jmp_裸机.elf | grep -q -F "ry_longjmp"; then
+        echo "FAIL: 跳转（裸机 ELF 缺少 ry_savejmp / ry_longjmp）"
+        return 1
+    fi
+    if [ -n "$(llvm-nm --undefined-only 阶段/.jmp_裸机.elf)" ]; then
+        echo "FAIL: 跳转（裸机 ELF 存在未定义符号）"
+        llvm-nm --undefined-only 阶段/.jmp_裸机.elf | sed 's/\r//'
+        return 1
+    fi
+
+    rm -f 阶段/.jmp_错.ll 阶段/.jmp_错.err
+    timeout $TIMEOUT_COMPILE ./日月.exe 测试/裸机/跳转.心 阶段/.jmp_错.ll \
+        --裸机 --目标=aarch64-unknown-linux-gnu > /dev/null 2> 阶段/.jmp_错.err
+    if [ -f 阶段/.jmp_错.ll ]; then
+        echo "FAIL: 跳转（裸机非 x86 仍产生产物）"
+        return 1
+    fi
+    if ! grep -q -F "错误[C024]" 阶段/.jmp_错.err; then
+        echo "FAIL: 跳转（裸机非 x86 未报 C024）"
+        sed 's/\r//' 阶段/.jmp_错.err
+        return 1
+    fi
+
+    rm -f 阶段/.jmp_自举.exe 阶段/.jmp_自举.err 阶段/.jmp_自举.out
+    rm -f 阶段/.jmp_宿主.exe 阶段/.jmp_宿主.err 阶段/.jmp_宿主.out
+    rm -f 阶段/.jmp_裸机.ll 阶段/.jmp_裸机.elf 阶段/.jmp_裸机.err
+    rm -f 阶段/.jmp_错.ll 阶段/.jmp_错.err
+    echo "OK: 跳转（双链 setjmp/长跳 + 裸机内联汇编 + C024）"
+    return 0
+}
+
 # S2：ISA 原语双链自测——宿主链 引导.exe 对同一探针的输出须与 .期望 一致
 # （自举链 日月.exe 由 示例/ISA原语测试.心 的常规用例覆盖）。
 # 计入门禁（失败即 Fail+1），但不计入 Pass（Pass 只统计 示例/*.心）。
@@ -953,6 +1045,10 @@ EOF
     if ! ABI导出自测; then
         FAIL=$((FAIL + 1))
         FAIL_LIST="$FAIL_LIST ABI导出"
+    fi
+    if ! 跳转自测; then
+        FAIL=$((FAIL + 1))
+        FAIL_LIST="$FAIL_LIST 跳转"
     fi
     if ! ISA原语双链自测; then
         FAIL=$((FAIL + 1))
