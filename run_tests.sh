@@ -724,6 +724,41 @@ EOF
     return 0
 }
 
+# S7 ABI 稳定性自测（§8.19 第 1 条）：导出符号名 = 源码名逐字一致，无名字改编。
+# 判据：把 示例/动态库/导出.心 编成动态库，导出表含 库加法 / 打招呼 两个原名。
+# 计入门禁（失败即 Fail+1），但不计入 Pass（Pass 只统计 示例/*.心）。
+ABI导出自测() {
+    if [ "$(uname -s)" = "Linux" ]; then
+        rm -f 阶段/.abi_demo.so 阶段/.abi_demo.err 阶段/.abi_导出.txt
+        timeout $TIMEOUT_COMPILE ./日月.exe 示例/动态库/导出.心 阶段/.abi_demo.so > /dev/null 2> 阶段/.abi_demo.err
+        if [ ! -f 阶段/.abi_demo.so ]; then
+            echo "FAIL: ABI导出（未产出 .so）"
+            sed 's/\r//' 阶段/.abi_demo.err
+            return 1
+        fi
+        llvm-readelf --dyn-syms 阶段/.abi_demo.so 2>/dev/null | sed 's/\r//' > 阶段/.abi_导出.txt
+    else
+        rm -f 阶段/.abi_demo.dll 阶段/.abi_demo.err 阶段/.abi_导出.txt
+        timeout $TIMEOUT_COMPILE ./日月.exe 示例/动态库/导出.心 阶段/.abi_demo.dll > /dev/null 2> 阶段/.abi_demo.err
+        if [ ! -f 阶段/.abi_demo.dll ]; then
+            echo "FAIL: ABI导出（未产出 .dll）"
+            sed 's/\r//' 阶段/.abi_demo.err
+            return 1
+        fi
+        llvm-readobj --coff-exports 阶段/.abi_demo.dll 2>/dev/null | sed 's/\r//' > 阶段/.abi_导出.txt
+    fi
+    for sym in 库加法 打招呼; do
+        if ! grep -q -F "$sym" 阶段/.abi_导出.txt; then
+            echo "FAIL: ABI导出（导出表缺少未改编符号 $sym）"
+            cat 阶段/.abi_导出.txt
+            return 1
+        fi
+    done
+    rm -f 阶段/.abi_demo.dll 阶段/.abi_demo.so 阶段/.abi_demo.err 阶段/.abi_导出.txt
+    echo "OK: ABI 导出（符号名逐字一致，无改编）"
+    return 0
+}
+
 # S2：ISA 原语双链自测——宿主链 引导.exe 对同一探针的输出须与 .期望 一致
 # （自举链 日月.exe 由 示例/ISA原语测试.心 的常规用例覆盖）。
 # 计入门禁（失败即 Fail+1），但不计入 Pass（Pass 只统计 示例/*.心）。
@@ -915,6 +950,10 @@ EOF
         FAIL=$((FAIL + 1))
         FAIL_LIST="$FAIL_LIST 调用约定"
     fi
+    if ! ABI导出自测; then
+        FAIL=$((FAIL + 1))
+        FAIL_LIST="$FAIL_LIST ABI导出"
+    fi
     if ! ISA原语双链自测; then
         FAIL=$((FAIL + 1))
         FAIL_LIST="$FAIL_LIST ISA双链"
@@ -956,6 +995,12 @@ EOF
         [ "$IDX" -lt "$FROM" ] && continue
         [ "$IDX" -gt "$TO" ] && break
         name=$(basename "$f" .心)
+        # 该用例自身还要编译并执行 6 个子用例（每个子编译都启动 日月 / llvm-as / llc / ld），
+        # 慢宿主（杀软扫描 / 进程启动慢）上 30 秒会误判超时；单列放宽（仍有限，可捕获真挂起）。
+        case_run_timeout=$TIMEOUT_RUN
+        case "$name" in
+            测试运行器闭环测试) case_run_timeout=300 ;;
+        esac
         CASE_NO=$((CASE_NO + 1))
         if [ $((CASE_NO % MEM_GUARD_EVERY)) -eq 0 ]; then
             if ! 守卫; then
@@ -993,7 +1038,7 @@ EOF
         if [ -f "示例/${name}.期望错" ]; then
             # 期望运行期「被拦截并中止」（如越界）：编译须成功、退出码须非零、
             # 且 stderr（去 \r / 去空行）须等于 .期望错 内容。
-            timeout $TIMEOUT_RUN $OUT_EXE > 阶段/.rt_out 2> 阶段/.rt_err
+            timeout $case_run_timeout $OUT_EXE > 阶段/.rt_out 2> 阶段/.rt_err
             rc_run=$?
             actual_err=$(sed 's/\r//' 阶段/.rt_err | sed '/^[[:space:]]*$/d')
             expected_err=$(cat "示例/${name}.期望错")
@@ -1014,7 +1059,7 @@ EOF
                 PASS=$((PASS + 1))
             fi
         elif [ -f "示例/${name}.期望" ]; then
-            actual=$(timeout $TIMEOUT_RUN $OUT_EXE 2>/dev/null | sed 's/\r//')
+            actual=$(timeout $case_run_timeout $OUT_EXE 2>/dev/null | sed 's/\r//')
             rc_run=$?
             if [ $rc_run -eq 124 ]; then
                 echo "TIMEOUT: $name (run)"
@@ -1032,7 +1077,7 @@ EOF
                 fi
             fi
         else
-            timeout $TIMEOUT_RUN $OUT_EXE 2>/dev/null 1>/dev/null
+            timeout $case_run_timeout $OUT_EXE 2>/dev/null 1>/dev/null
             rc2=$?
             if [ $rc2 -eq 124 ]; then
                 echo "TIMEOUT: $name (run)"
