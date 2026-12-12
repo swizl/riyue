@@ -724,6 +724,91 @@ EOF
     return 0
 }
 
+# S7 栈对齐控制自测：`@栈对齐(N)` → LLVM `alignstack(N)`（强制函数序言对齐栈指针）。
+# 判据：① 自举链 .ll 的定义行内联 alignstack(32) / alignstack(64)；
+#       ② 宿主链 .ll 的属性组含 对齐栈=32 / 对齐栈=64（本仓库 LLVM 中文 IR）；
+#       ③ 双链产物运行输出 42 / 42（对齐标注不影响参数与返回值语义）；
+#       ④ 非法对齐值（24）双链均报 C025 且不产生产物。
+# 计入门禁（失败即 Fail+1），但不计入 Pass（Pass 只统计 示例/*.心）。
+栈对齐自测() {
+    rm -f 阶段/.sa_自举.ll 阶段/.sa_自举.exe 阶段/.sa_自举.exe.ll 阶段/.sa_自举.exe.bc 阶段/.sa_自举.err 阶段/.sa_自举.out
+    timeout $TIMEOUT_COMPILE ./日月.exe 测试/ABI/栈对齐.心 阶段/.sa_自举.ll > /dev/null 2> 阶段/.sa_自举.err
+    if [ ! -f 阶段/.sa_自举.ll ]; then
+        echo "FAIL: 栈对齐（自举链未产出 .ll）"
+        sed 's/\r//' 阶段/.sa_自举.err
+        return 1
+    fi
+    for n in 32 64; do
+        if ! grep -q -E "^定义 .*alignstack\($n\)" 阶段/.sa_自举.ll; then
+            echo "FAIL: 栈对齐（自举链定义行缺少 alignstack($n)）"
+            grep -F "定义" 阶段/.sa_自举.ll | sed 's/\r//' | head -5
+            return 1
+        fi
+    done
+    timeout $TIMEOUT_COMPILE ./日月.exe 测试/ABI/栈对齐.心 阶段/.sa_自举.exe > /dev/null 2>> 阶段/.sa_自举.err
+    if [ ! -f 阶段/.sa_自举.exe ]; then
+        echo "FAIL: 栈对齐（自举链未产出可执行文件）"
+        sed 's/\r//' 阶段/.sa_自举.err
+        return 1
+    fi
+    actual=$(timeout $TIMEOUT_RUN 阶段/.sa_自举.exe 2>/dev/null | sed 's/\r//' | tr '\n' ',')
+    if [ "$actual" != "42,42," ]; then
+        echo "FAIL: 栈对齐（自举链输出不匹配：$actual）"
+        return 1
+    fi
+    cat > 阶段/.sa_错.心 <<'EOF'
+@栈对齐(24)
+函数 (基:整数)甲(0 = 结果:整数) {
+    基 + 1 = 结果;
+}
+
+函数 主程序 {
+    (1)甲 = 值;
+    (值)打印;
+}
+EOF
+    timeout $TIMEOUT_COMPILE ./日月.exe 阶段/.sa_错.心 阶段/.sa_错.ll > /dev/null 2> 阶段/.sa_错.err
+    if [ -f 阶段/.sa_错.ll ]; then
+        echo "FAIL: 栈对齐（自举链非法对齐值仍产生产物）"
+        return 1
+    fi
+    if ! grep -q -F "错误[C025]" 阶段/.sa_错.err; then
+        echo "FAIL: 栈对齐（自举链非法对齐值未报 C025）"
+        sed 's/\r//' 阶段/.sa_错.err
+        return 1
+    fi
+    rm -f 阶段/.sa_宿主.ll 阶段/.sa_宿主.err 阶段/.sa_宿主.exe 阶段/.sa_宿主.out
+    timeout $TIMEOUT_COMPILE ./引导.exe 测试/ABI/栈对齐.心 阶段/.sa_宿主.ll > /dev/null 2> 阶段/.sa_宿主.err
+    if [ ! -f 阶段/.sa_宿主.ll ]; then
+        echo "FAIL: 栈对齐（宿主链未产出 .ll）"
+        sed 's/\r//' 阶段/.sa_宿主.err
+        return 1
+    fi
+    for n in 32 64; do
+        if ! grep -q -F "对齐栈=$n" 阶段/.sa_宿主.ll; then
+            echo "FAIL: 栈对齐（宿主链属性组缺少 对齐栈=$n）"
+            grep -F "属性组" 阶段/.sa_宿主.ll | sed 's/\r//' | head -5
+            return 1
+        fi
+    done
+    timeout $TIMEOUT_COMPILE ./引导.exe 测试/ABI/栈对齐.心 阶段/.sa_宿主.exe > /dev/null 2>> 阶段/.sa_宿主.err
+    if [ ! -f 阶段/.sa_宿主.exe ]; then
+        echo "FAIL: 栈对齐（宿主链未产出可执行文件）"
+        sed 's/\r//' 阶段/.sa_宿主.err
+        return 1
+    fi
+    actual=$(timeout $TIMEOUT_RUN 阶段/.sa_宿主.exe 2>/dev/null | sed 's/\r//' | tr '\n' ',')
+    if [ "$actual" != "42,42," ]; then
+        echo "FAIL: 栈对齐（宿主链输出不匹配：$actual）"
+        return 1
+    fi
+    rm -f 阶段/.sa_宿主.ll 阶段/.sa_宿主.err 阶段/.sa_宿主.exe 阶段/.sa_宿主.out
+    rm -f 阶段/.sa_自举.ll 阶段/.sa_自举.exe 阶段/.sa_自举.exe.ll 阶段/.sa_自举.exe.bc 阶段/.sa_自举.err 阶段/.sa_自举.out
+    rm -f 阶段/.sa_错.心 阶段/.sa_错.ll 阶段/.sa_错.err
+    echo "OK: 栈对齐（双链 alignstack 定义行 + 运行 42/42 + C025）"
+    return 0
+}
+
 # S7 ABI 稳定性自测（§8.19 第 1 条）：导出符号名 = 源码名逐字一致，无名字改编。
 # 判据：把 示例/动态库/导出.心 编成动态库，导出表含 库加法 / 打招呼 两个原名。
 # 计入门禁（失败即 Fail+1），但不计入 Pass（Pass 只统计 示例/*.心）。
@@ -1041,6 +1126,10 @@ EOF
     if ! 调用约定自测; then
         FAIL=$((FAIL + 1))
         FAIL_LIST="$FAIL_LIST 调用约定"
+    fi
+    if ! 栈对齐自测; then
+        FAIL=$((FAIL + 1))
+        FAIL_LIST="$FAIL_LIST 栈对齐"
     fi
     if ! ABI导出自测; then
         FAIL=$((FAIL + 1))
