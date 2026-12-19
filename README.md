@@ -37,20 +37,20 @@ riyue/
 ### 1. 本地化 LLVM 23
 
 编译器与后端依赖一份**本地化**的 LLVM 23 构建（源码 fork 自 `swizl/llvm-project`，IR 关键字已汉化）。
-将其构建于 `D:\src\riyue\llvm\llvm-build`，该目录需提供 `bin/clang++`、`bin/clang`、`bin/llvm-as`、`bin/llc`、`bin/ld.lld`、`bin/llvm-config`。
+将其构建于 `D:\src\riyue\rylang\llvm\llvm-build`，该目录需提供 `bin/clang++`、`bin/clang`、`bin/llvm-as`、`bin/llc`、`bin/ld.lld`、`bin/llvm-config`。
 
 `Makefile` 默认使用该构建的 `llvm-config` 与 `clang++`，可用 `make LLVM_CONFIG=... CXX=...` 覆盖。
 
-### 2. MSYS2 / MinGW-w64
+### 2. rysys / MinGW-w64
 
-从 https://www.msys2.org/ 安装 MSYS2（默认 `C:\tools\msys64`），并安装 MinGW-w64 工具链，以提供链接所需的 `mingw64/lib/crt2.o`、`dllcrt2.o` 及 `libmingw32` 等库。
+项目自带 rysys 运行时（`D:\msys2`），其 `mingw64` 提供链接所需的 `mingw64/lib/crt2.o`、`dllcrt2.o` 及 `libmingw32` 等库；不再使用 MSYS2（`C:\tools\msys64`）。
 
 ### 3. 前置 PATH
 
-编译/链接前，把本地化 LLVM 与 MSYS2 的 mingw64 置于 PATH 前部：
+编译/链接前，把本地化 LLVM 与 rysys 的 mingw64 置于 PATH 前部：
 
 ```bash
-export PATH=/d/src/riyue/llvm/llvm-build/bin:/c/tools/msys64/mingw64/bin:$PATH
+export PATH=/d/src/riyue/rylang/llvm/llvm-build/bin:/d/msys2/mingw64/bin:$PATH
 ```
 
 ## 编译
@@ -76,7 +76,7 @@ make 引导       # 仅构建种子 引导.exe（会一并生成 源/运行时/�
 make 引导
 
 # 2) 用种子自举出主编译器
-PATH=/d/src/riyue/llvm/llvm-build/bin:/c/tools/msys64/mingw64/bin:$PATH \
+PATH=/d/src/riyue/rylang/llvm/llvm-build/bin:/d/msys2/mingw64/bin:$PATH \
   ./引导.exe 自举/主入口.心 日月.exe
 ```
 
@@ -101,7 +101,7 @@ PATH=/d/src/riyue/llvm/llvm-build/bin:/c/tools/msys64/mingw64/bin:$PATH \
 
 `--优化[=级别]` 在 `llvm-as` 之后、`llc` 之前插入 `opt -O{级别}`（真正做中端内联/循环优化），并给 `llc` 传 `-O{级别}`；级别 `> 0` 时产出的仍是**全中文** IR（可 `llvm-as`/`llvm-dis`/`opt`/`llc` 往返）。`--优化`（不带级别）等价 `--优化=2`。
 
-链接层一律使用本地化 `ld.lld`：可执行文件 `-m i386pep` + `crt2.o`，Windows 动态库 `-m i386pep --dll` + `dllcrt2.o`，并链入 `源/运行时/运行时辅助.o` 与 MSYS2 的 mingw 库。
+链接层一律使用本地化 `ld.lld`：可执行文件 `-m i386pep` + `crt2.o`，Windows 动态库 `-m i386pep --dll` + `dllcrt2.o`，并链入 `源/运行时/运行时辅助.o` 与 rysys 的 mingw 库。
 
 ### 引导.exe（宿主种子）
 
@@ -146,7 +146,7 @@ make 自举              # 等价；会先确保种子 引导.exe 最新
 
 判定：`阶段/中间码1.ll` 与 `阶段/中间码2.ll` **完全一致**（SHA256 相同）即自举闭环成立。证据（两份中间码的字节数与哈希，不一致时的 diff）固化到 `阶段/不动点.log`。
 
-> `make 自举` 依赖种子 `引导.exe`：若其 `.o` 缺失会触发宿主重建，需 `clang++` 与其依赖（`libzstd.dll`，在 MSYS2 的 `mingw64/bin`）在 PATH 中；仅做不动点验证时直接用上面的脚本即可（脚本不重建种子）。
+> `make 自举` 依赖种子 `引导.exe`：若其 `.o` 缺失会触发宿主重建，需 `clang++` 与其依赖（`libzstd.dll`，在 rysys 的 `mingw64/bin`）在 PATH 中；仅做不动点验证时直接用上面的脚本即可（脚本不重建种子）。
 
 ## 性能基准
 
@@ -462,7 +462,7 @@ JSON创建整数(键, 值)        // 创建 JSON 整数
 
 ## 已知限制
 
-- **链接依赖 MSYS2 的 `crt2.o`/`dllcrt2.o` 与 mingw 库**，且路径按本机布局（`C:\tools\msys64`）写死；更换环境需同步调整。
+- **链接依赖 rysys（`D:\msys2`）的 `crt2.o`/`dllcrt2.o` 与 mingw 库**，且路径按本机布局写死；更换环境需同步调整。
 - **中文名 DLL 无法被调用方加载**：DLL 会把自身文件名内嵌为「导入名」，Windows 加载器按 ANSI 解析，非 ASCII 名会报 `0xC0000135`。请用 **ASCII 名**导出 DLL。（`ld.lld` 能正确创建中文名 DLL，属平台加载器限制。）
 - **不支持并发编译**：回归脚本会终止残留编译进程，且链接临时名基于 `%RANDOM%`，并发可能撞名互相删除（需要并行时用上面的 `回归并行.sh`，靠独立工作目录规避）。
 - **优化档改变 IR 文本**：`--优化>0` 的产物经 `opt`，与默认档的 IR 文本不同（运行输出一致）。另：默认 IR 自「A+B 全汉化」后与更早版本**不再逐字节相同**，基线以 `阶段/基线.log` 为准。

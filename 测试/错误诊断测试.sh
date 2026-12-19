@@ -17,7 +17,7 @@
 #       也可单独执行：`bash 测试/错误诊断测试.sh`（退出码非 0 即失败）。
 cd "$(dirname "$0")/.." || exit 9
 # 单独执行时也需要关闭 MSYS 的路径转换：日月.exe 是原生 Windows 程序，
-# 否则「阶段/.错误诊断/xxx.心」会被改写成「阶段C:/tools/msys64/...」。
+# 否则「阶段/.错误诊断/xxx.心」会被改写成「阶段D:/msys2/...」。
 export MSYS_NO_PATHCONV=1
 
 # rysys 兼容：/usr/bin/timeout 属于 Cygwin，跨这一跳会剥掉 TMP/TEMP/TMPDIR/COMSPEC/OS。
@@ -311,8 +311,8 @@ fi
 #   ② wasm32-wasip1：产出 WASI 命令模块，_start 可被 Node WASI 实例化并打印「你好」。
 # 本机无 qemu，aarch64 只做静态校验；wasm 由 Node 实际运行（无 node 时跳过该断言）。
 case "$(uname -s)" in
-    Linux) LLVM_BIN=/mnt/d/src/riyue/llvm/llvm-build-linux/bin ;;
-    *)     LLVM_BIN=/d/src/riyue/llvm/llvm-build/bin
+    Linux) LLVM_BIN=/mnt/d/src/riyue/rylang/llvm/llvm-build-linux/bin ;;
+    *)     LLVM_BIN=/d/src/riyue/rylang/llvm/llvm-build/bin
            # 本地化 LLVM 是 MinGW 构建，需 mingw64/bin 提供 libstdc++ 等运行库
            PATH="$LLVM_BIN:/mingw64/bin:$PATH"; export PATH ;;
 esac

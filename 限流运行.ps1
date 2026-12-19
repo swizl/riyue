@@ -1,4 +1,4 @@
-﻿# 限流运行.ps1 —— 用 Windows Job Object 给测试进程树加硬上限
+# 限流运行.ps1 —— 用 Windows Job Object 给测试进程树加硬上限
 #
 # 背景：执行沙箱只限制文件读写与网络，不提供内存/进程数配额；MSYS2 的 ulimit
 # 在 Windows 上不生效。run_tests.sh 里的「剩余提交内存 < 800MB 即中止」是事后
@@ -22,7 +22,7 @@ param(
     [int]$单进程上限MB = 2048,
     [int]$最大进程数 = 24,
     [string]$脚本 = 'run_tests.sh',
-    [string]$Bash = 'C:\tools\msys64\usr\bin\bash.exe'
+    [string]$Bash = 'D:\msys2\usr\bin\bash.exe'
 )
 
 $ErrorActionPreference = 'Stop'

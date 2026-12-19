@@ -7,8 +7,8 @@
 
 ## 环境信息
 - OS: Windows (win32)
-- 编译器构建: MSYS2 MinGW64 clang++（来自 D:\src\riyue\llvm\llvm-build，LLVM 23.0.0git）
-- 构建命令: MSYS2 bash 下 `make`（Makefile 中 LLVM_CONFIG=/d/src/riyue/llvm/llvm-build/bin/llvm-config）
+- 编译器构建: rysys（D:\msys2）MinGW64 clang++（LLVM 取自 D:\src\riyue\rylang\llvm\llvm-build，LLVM 23.0.0git）
+- 构建命令: rysys bash（D:\msys2\usr\bin\bash.exe）下 `make`（Makefile 中 LLVM_CONFIG=/d/src/riyue/rylang/llvm/llvm-build/bin/llvm-config）
 - 测试套件: `test_all23.ps1`（编译示例/*.心 + 运行 out_t.exe，编译超时 30s / 运行超时 10s）
 - 源码目录: 源/前端（词法/语法/诊断）、源/后端（代码生成器）、源/虚拟机（字节码）、源/运行时
 
@@ -92,7 +92,7 @@
 
 ## 注意事项
 - 控制台编码：日月.exe 错误输出为 UTF-8，PowerShell 需先 `[Console]::OutputEncoding=[System.Text.Encoding]::UTF8`
-- 构建必须用 MSYS2 bash（C:\tools\msys64\usr\bin\bash.exe）+ `MSYS2_ARG_CONV_EXCL='*'`，Git Bash 会乱化 源/前端 路径
+- 构建必须用 rysys bash（D:\msys2\usr\bin\bash.exe）+ `MSYS2_ARG_CONV_EXCL='*'`，Git Bash 会乱化 源/前端 路径
 - LSP 对源/目录的诊断是误报（中文宏 C++ 方言：#定义 循环=for、如果=if 等），忽略
 
 ### 2026-09-29 自举改造：摆脱 C，改发射中文 LLVM IR（自举不动点达成）

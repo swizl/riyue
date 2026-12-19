@@ -6,18 +6,18 @@
 # 判定：中间码1.ll 与 中间码2.ll 必须完全一致（哈希相同即自举闭环成立）。
 # 证据（两份中间码的字节数与 SHA256，以及不一致时的 diff）固化到 阶段/不动点.log。
 # 工具链一律取自 riyue 源码树构建的本地化 LLVM：
-#   Windows → /d/src/riyue/llvm/llvm-build/bin
-#   Linux   → /mnt/d/src/riyue/llvm/llvm-build-linux/bin
+#   Windows → /d/src/riyue/rylang/llvm/llvm-build/bin
+#   Linux   → /mnt/d/src/riyue/rylang/llvm/llvm-build-linux/bin
 cd "$(dirname "$0")" || exit 9
 
 case "$(uname -s)" in
     Linux)
-        export PATH=/mnt/d/src/riyue/llvm/llvm-build-linux/bin:/usr/bin:/bin:$PATH
+        export PATH=/mnt/d/src/riyue/rylang/llvm/llvm-build-linux/bin:/usr/bin:/bin:$PATH
         HOST_TRIPLE=x86_64-unknown-linux-gnu
         ;;
     *)
         export MSYS2_ARG_CONV_EXCL='*'
-        export PATH=/d/src/riyue/llvm/llvm-build/bin:/c/tools/msys64/mingw64/bin:/usr/bin:/bin:$PATH
+        export PATH=/d/src/riyue/rylang/llvm/llvm-build/bin:/d/msys2/mingw64/bin:/usr/bin:/bin:$PATH
         HOST_TRIPLE=x86_64-w64-windows-gnu
         ;;
 esac
@@ -43,10 +43,10 @@ if [ "$(uname -s)" = "Linux" ]; then
     clang -fuse-ld=lld -no-pie 阶段/中间码1.o 阶段/运行时.o -o 阶段/二级.exe -lm -lpthread -ldl \
       || { 记录 "失败: clang 链接 二级.exe"; exit 7; }
 else
-    cp 'C:/tools/msys64/mingw64/lib/crt2.o' 阶段/启动.o || { 记录 "失败: 复制 crt2.o"; exit 6; }
+    cp 'D:/msys2/mingw64/lib/crt2.o' 阶段/启动.o || { 记录 "失败: 复制 crt2.o"; exit 6; }
     ld.lld -m i386pep 阶段/启动.o 阶段/中间码1.o 阶段/运行时.o -o 阶段/二级.exe \
-      -LC:/tools/msys64/mingw64/lib \
-      -LC:/tools/msys64/mingw64/lib/gcc/x86_64-w64-mingw32/16.1.0 \
+      -LD:/msys2/mingw64/lib \
+      -LD:/msys2/mingw64/lib/gcc/x86_64-w64-mingw32/16.2.0 \
       -lmingw32 -lmingwex -lmsvcrt -lgcc -lmoldname -lws2_32 -lm -ladvapi32 -lshell32 -luser32 -lkernel32 \
       || { 记录 "失败: ld.lld 链接 二级.exe"; exit 7; }
 fi

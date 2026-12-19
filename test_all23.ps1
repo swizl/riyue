@@ -1,7 +1,7 @@
-﻿$ErrorActionPreference = 'Continue'
+$ErrorActionPreference = 'Continue'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-Set-Location D:\src\riyue\riyue
-$env:PATH = 'D:\src\riyue\llvm\llvm-build\bin;C:\tools\msys64\mingw64\bin;C:\tools\msys64\usr\bin;' + $env:PATH
+Set-Location D:\src\riyue\rylang\riyue
+$env:PATH = 'D:\src\riyue\rylang\llvm\llvm-build\bin;D:\msys2\mingw64\bin;D:\msys2\usr\bin;' + $env:PATH
 # R14 并发自锁：与 run_tests.sh 共用 阶段/.运行锁（mkdir 原子性做互斥）。两份 LLVM
 # 工具链并发压提交内存会触发 MSYS2 fork 半残乃至整机 bugcheck；持有者 PID 失活视为
 # 上次异常退出，自动清理后接管。
@@ -47,7 +47,7 @@ Get-ChildItem $pattern | ForEach-Object {
   $j = Start-Job -ScriptBlock {
     param($d, $s, $exe)
     Set-Location $d
-    $env:PATH = 'D:\src\riyue\llvm\llvm-build\bin;C:\tools\msys64\mingw64\bin;C:\tools\msys64\usr\bin;' + $env:PATH
+    $env:PATH = 'D:\src\riyue\rylang\llvm\llvm-build\bin;D:\msys2\mingw64\bin;D:\msys2\usr\bin;' + $env:PATH
     & $exe $s out_t *> $null
     $LASTEXITCODE
   } -ArgumentList (Get-Location).Path, $src, $exe

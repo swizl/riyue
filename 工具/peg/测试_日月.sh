@@ -3,9 +3,9 @@
 #   解释器（peg_cli 识别）与生成解析器逐例对比全部 示例/*.心；
 #   host/boot 生成源码逐字节一致性。
 # 与 测试.sh（玩具文法）互补。
-cd /d/src/riyue/riyue || exit 1
+cd /d/src/riyue/rylang/riyue || exit 1
 export MSYS2_ARG_CONV_EXCL='*'
-export PATH=/usr/bin:/d/src/riyue/llvm/llvm-build/bin:/c/tools/msys64/mingw64/bin:$PATH
+export PATH=/usr/bin:/d/src/riyue/rylang/llvm/llvm-build/bin:/d/msys2/mingw64/bin:$PATH
 
 WENFA=工具/日月/日月.文法
 GEN=工具/peg/生成_日月.心

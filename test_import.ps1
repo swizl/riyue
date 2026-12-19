@@ -1,8 +1,8 @@
-﻿$ErrorActionPreference = "Continue"
+$ErrorActionPreference = "Continue"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$root = "D:\src\riyue\riyue"
+$root = "D:\src\riyue\rylang\riyue"
 Set-Location $root
-$env:PATH = 'D:\src\riyue\llvm\llvm-build\bin;C:\tools\msys64\mingw64\bin;C:\tools\msys64\usr\bin;' + $env:PATH
+$env:PATH = 'D:\src\riyue\rylang\llvm\llvm-build\bin;D:\msys2\mingw64\bin;D:\msys2\usr\bin;' + $env:PATH
 # 已知限制：中文输出路径暂不支持（PowerShell 向原生 exe 传中文 argv 会被 ANSI 重编码，
 # 导致 clang/ld 打不开输出文件），故本脚本一律使用 ASCII 输出路径 阶段/t5_*.exe。
 New-Item -ItemType Directory -Force -Path (Join-Path $root '阶段') | Out-Null
@@ -18,7 +18,7 @@ function 运行编译($输入, $输出) {
     $j = Start-Job -ScriptBlock {
         param($d, $i, $o)
         Set-Location $d
-        $env:PATH = 'D:\src\riyue\llvm\llvm-build\bin;C:\tools\msys64\mingw64\bin;C:\tools\msys64\usr\bin;' + $env:PATH
+        $env:PATH = 'D:\src\riyue\rylang\llvm\llvm-build\bin;D:\msys2\mingw64\bin;D:\msys2\usr\bin;' + $env:PATH
         & ".\日月.exe" $i $o *> $null
         $LASTEXITCODE
     } -ArgumentList $root, $输入, $输出
@@ -32,7 +32,7 @@ function 运行捕获($输入, $输出) {
     $j = Start-Job -ScriptBlock {
         param($d, $i, $o)
         Set-Location $d
-        $env:PATH = 'D:\src\riyue\llvm\llvm-build\bin;C:\tools\msys64\mingw64\bin;C:\tools\msys64\usr\bin;' + $env:PATH
+        $env:PATH = 'D:\src\riyue\rylang\llvm\llvm-build\bin;D:\msys2\mingw64\bin;D:\msys2\usr\bin;' + $env:PATH
         try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
         $t = & ".\日月.exe" $i $o 2>&1 | Out-String
         [pscustomobject]@{ rc = $LASTEXITCODE; out = $t }

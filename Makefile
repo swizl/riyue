@@ -1,26 +1,26 @@
 # 编译器和 LLVM 库均使用 riyue 源码树自行构建的中文 LLVM 23：
-#   Windows → D:\src\riyue\llvm\llvm-build
-#   Linux   → /mnt/d/src/riyue/llvm/llvm-build-linux
+#   Windows → D:\src\riyue\rylang\llvm\llvm-build
+#   Linux   → /mnt/d/src/riyue/rylang/llvm/llvm-build-linux
 # 不使用发行版 clang/LLVM。可用 `make LLVM_CONFIG=/path/to/llvm-config CXX=...` 覆盖。
 ifeq ($(OS),Windows_NT)
-LLVM_CONFIG ?= /d/src/riyue/llvm/llvm-build/bin/llvm-config
+LLVM_CONFIG ?= /d/src/riyue/rylang/llvm/llvm-build/bin/llvm-config
 
-CXX = /d/src/riyue/llvm/llvm-build/bin/clang++
-CC = /d/src/riyue/llvm/llvm-build/bin/clang
+CXX = /d/src/riyue/rylang/llvm/llvm-build/bin/clang++
+CC = /d/src/riyue/rylang/llvm/llvm-build/bin/clang
 # 代码生成按 AST 递归（if/else 链、嵌套块）在 -O0 下栈帧较大，默认 1MB 栈不足以
 # 编译完整自举源码（在 发射函数定义节点 处栈溢出），显式设为 8MB。
 引导_LDFLAGS = -Wl,--stack,8388608
 # 自举链（引导.exe 派生的工具链）运行环境：PATH 仅含 riyue 的 LLVM 与 MinGW。
 自举环境 = export MSYS2_ARG_CONV_EXCL='*'; \
-           PATH=/d/src/riyue/llvm/llvm-build/bin:/c/tools/msys64/mingw64/bin:$$PATH; export PATH;
+           PATH=/d/src/riyue/rylang/llvm/llvm-build/bin:/d/msys2/mingw64/bin:$$PATH; export PATH;
 else
-LLVM_CONFIG ?= /mnt/d/src/riyue/llvm/llvm-build-linux/bin/llvm-config
+LLVM_CONFIG ?= /mnt/d/src/riyue/rylang/llvm/llvm-build-linux/bin/llvm-config
 
-CXX = /mnt/d/src/riyue/llvm/llvm-build-linux/bin/clang++
-CC = /mnt/d/src/riyue/llvm/llvm-build-linux/bin/clang
+CXX = /mnt/d/src/riyue/rylang/llvm/llvm-build-linux/bin/clang++
+CC = /mnt/d/src/riyue/rylang/llvm/llvm-build-linux/bin/clang
 # Linux 默认栈 8MB，无需显式设置。
 引导_LDFLAGS =
-自举环境 = PATH=/mnt/d/src/riyue/llvm/llvm-build-linux/bin:$$PATH; export PATH;
+自举环境 = PATH=/mnt/d/src/riyue/rylang/llvm/llvm-build-linux/bin:$$PATH; export PATH;
 endif
 LLVM_CXXFLAGS := $(shell $(LLVM_CONFIG) --cxxflags | sed 's/-fno-exceptions//; s/-fno-rtti//')
 LLVM_LDFLAGS  := $(shell $(LLVM_CONFIG) --ldflags)

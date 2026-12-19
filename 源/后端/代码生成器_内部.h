@@ -64,20 +64,42 @@ extern 哈希映射<文本, 文本> 结构体基类表;
 内联 整数型 执行命令(恒常 文本& 命令) { 归返 std::system(命令.c_str()); }
 #结束
 
+// 读取环境变量并转成 UTF-8。
+// Windows 的 getenv 会先把 UTF-16 环境值转成 ANSI(GBK) 字节，若上层直接当 UTF-8 用，
+// 含中文的路径会被曲解；这里改为宽字符读取后再转 UTF-8。
+内联 文本 读环境变量UTF8(恒常 字符型* 名称) {
+#如果定义 _WIN32
+    宽字符型 宽名[128];
+    宽字符型* 宽值;
+    整数型 需要;
+    如果 (MultiByteToWideChar(CP_UTF8, 0, 名称, -1, 宽名, 128) <= 0) 归返 文本();
+    宽值 = _wgetenv(宽名);
+    如果 (!宽值 || !宽值[0]) 归返 文本();
+    需要 = WideCharToMultiByte(CP_UTF8, 0, 宽值, -1, 空针, 0, 空针, 空针);
+    如果 (需要 <= 1) 归返 文本();
+    文本 结果((大小类型)(需要 - 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, 宽值, -1, &结果[0], 需要, 空针, 空针);
+    归返 结果;
+#否则
+    恒常 字符型* 值 = getenv(名称);
+    归返 (值 && *值) ? 文本(值) : 文本();
+#结束
+}
+
 // ============================================================================
 // 本地化 LLVM 工具链目录
 //
 // 链接层调用的 clang / llvm-as / llc / ld.lld / wasm-ld 一律取自 riyue 源码树
 // 自行构建的本地化 LLVM，不使用发行版自带工具链：
-//   Windows → D:\src\riyue\llvm\llvm-build\bin
-//   Linux   → /mnt/d/src/riyue/llvm/llvm-build-linux/bin
+//   Windows → D:\src\riyue\rylang\llvm\llvm-build\bin
+//   Linux   → /mnt/d/src/riyue/rylang/llvm/llvm-build-linux/bin
 // 返回带尾部斜杠的前缀，便于直接拼接可执行文件名。
 // ============================================================================
 内联 文本 工具链目录() {
 #如果定义 _WIN32
-    归返 "D:\\src\\riyue\\llvm\\llvm-build\\bin\\";
+    归返 "D:\\src\\riyue\\rylang\\llvm\\llvm-build\\bin\\";
 #否则
-    归返 "/mnt/d/src/riyue/llvm/llvm-build-linux/bin/";
+    归返 "/mnt/d/src/riyue/rylang/llvm/llvm-build-linux/bin/";
 #结束
 }
 
@@ -179,6 +201,25 @@ extern 哈希映射<文本, 文本> 结构体基类表;
 #结束
 
 } // 名域 运行时路径细节
+
+// 默认 musl 安装树：优先 <exe目录>\musl（发行布局），其次开发树里的 rysys 构建产物。
+内联 文本 默认musl根() {
+#如果定义 _WIN32
+    取用 名域 运行时路径细节;
+    std::wstring 目录 = 可执行文件目录宽();
+    如果 (!目录.empty() && 文件存在宽(目录 + L"\\musl\\lib\\libc.a"))
+        归返 宽转UTF8(目录 + L"\\musl");
+    如果 (!目录.empty() && 文件存在宽(目录 + L"\\..\\..\\rysys\\构建\\musl-riyue\\musl\\lib\\libc.a"))
+        归返 宽转UTF8(目录 + L"\\..\\..\\rysys\\构建\\musl-riyue\\musl");
+    如果 (文件存在宽(L"..\\..\\rysys\\构建\\musl-riyue\\musl\\lib\\libc.a"))
+        归返 宽转UTF8(L"..\\..\\rysys\\构建\\musl-riyue\\musl");
+    如果 (文件存在宽(L"rysys\\构建\\musl-riyue\\musl\\lib\\libc.a"))
+        归返 宽转UTF8(L"rysys\\构建\\musl-riyue\\musl");
+    归返 文本();
+#否则
+    归返 文本();
+#结束
+}
 
 // 返回链接用的运行时对象路径（保证为纯 ASCII 临时文件路径）。
 // 找不到真实 .o 时回退到源码树相对路径（开发场景）。

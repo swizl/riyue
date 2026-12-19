@@ -24,6 +24,11 @@
 #include <process.h>
 #include <io.h>
 #include <fcntl.h>
+#ifdef RY_MUSL
+/* musl 版运行时：线程必须经 pthread_create 创建，裸 CreateThread 没有 musl TCB/TLS，
+ * 线程里一碰 malloc/TLS 就会崩（emutls 取不到线程指针）。 */
+#include <pthread.h>
+#endif
 #else
 #include <unistd.h>
 #include <sys/wait.h>
@@ -318,6 +323,19 @@ static 字符索引项* 建字符索引(const char* 文本) {
     项->尾指纹 = 串指纹(文本, 字节数 > 8 ? 字节数 - 8 : 0, 字节数);
     项->文本 = 文本;
     return 项;
+}
+
+// 丢弃指向 文本 的缓存项：地址被复用（malloc 回收旧块）后，旧内容的字符索引必须作废，
+// 否则新串可能命中陈旧索引。只清指针匹配的槽，代价 O(缓存槽数)。
+static void 作废字符索引(const char* 文本) {
+    if (文本 == NULL) return;
+    for (int i = 0; i < 4; i++) {
+        if (字符索引缓存[i].文本 == 文本) {
+            free(字符索引缓存[i].偏移);
+            字符索引缓存[i].偏移 = NULL;
+            字符索引缓存[i].文本 = NULL;
+        }
+    }
 }
 
 static int 是短串(const char* 文本) {
@@ -938,7 +956,7 @@ int 创建UDP套接字() {
 }
 
 int UDP绑定(int 套接字, int 端口) {
-    struct sockaddr_in 地址;
+    struct sockaddr_in 地址 = {0};
     地址.sin_family = AF_INET;
     地址.sin_addr.s_addr = INADDR_ANY;
     地址.sin_port = htons(端口);
@@ -1053,6 +1071,24 @@ double 弧度转角度(double 弧度) {
 const char* 获取环境变量(const char* 名称) {
     const char* 值 = getenv(名称);
     return 值 ? 值 : "";
+}
+
+// 获取环境变量（UTF-8 输出）：Windows 的窄 getenv 返回 ANSI(GBK) 字节，
+// 含中文的值被上层当作 UTF-8 解析会失真（如 musl 安装路径）；先按宽字符读取再转 UTF-8。
+const char* 获取环境变量UTF8(const char* 名称) {
+#ifdef _WIN32
+    static char 缓冲区[4096];
+    wchar_t 宽名[128];
+    wchar_t* 宽值;
+    if (MultiByteToWideChar(CP_UTF8, 0, 名称, -1, 宽名, 128) <= 0) return "";
+    宽值 = _wgetenv(宽名);
+    if (宽值 == NULL) return "";
+    if (WideCharToMultiByte(CP_UTF8, 0, 宽值, -1, 缓冲区, (int)sizeof(缓冲区), NULL, NULL) <= 0) return "";
+    return 缓冲区;
+#else
+    const char* 值 = getenv(名称);
+    return 值 ? 值 : "";
+#endif
 }
 
 // 设置环境变量（成功返回 0，失败返回 -1）
@@ -1887,20 +1923,55 @@ int 递归遍历目录(const char* 路径, int 深度) {
 }
 
 // 删除目录（递归）
+// Windows 分支不用 SHFileOperationW：它内部走 shell32 的 COM/RPC 路径，在 musl 静态
+// 链接进程里（未初始化 COM、pFrom 需双 NUL）会以 0x6BA（RPC_S_SERVER_UNAVAILABLE）
+// 直接崩掉整个进程。改为 FindFirstFileW 递归 + DeleteFileW/RemoveDirectoryW。
+#ifdef _WIN32
+static int 宽路径删除递归(const wchar_t* 宽路径) {
+    wchar_t 搜索[MAX_PATH + 4];
+    size_t 长 = wcslen(宽路径);
+    if (长 + 3 >= sizeof(搜索) / sizeof(搜索[0])) return -1;
+    wmemcpy(搜索, 宽路径, 长);
+    搜索[长] = L'\\';
+    搜索[长 + 1] = L'*';
+    搜索[长 + 2] = L'\0';
+
+    WIN32_FIND_DATAW 数据;
+    HANDLE 句柄 = FindFirstFileW(搜索, &数据);
+    if (句柄 != INVALID_HANDLE_VALUE) {
+        do {
+            if (wcscmp(数据.cFileName, L".") == 0 || wcscmp(数据.cFileName, L"..") == 0) continue;
+            wchar_t 子路径[MAX_PATH * 2];
+            size_t 名长 = wcslen(数据.cFileName);
+            if (长 + 1 + 名长 >= sizeof(子路径) / sizeof(子路径[0])) continue;
+            wmemcpy(子路径, 宽路径, 长);
+            子路径[长] = L'\\';
+            wmemcpy(子路径 + 长 + 1, 数据.cFileName, 名长 + 1);
+            if (数据.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                宽路径删除递归(子路径);
+            } else {
+                if (!DeleteFileW(子路径)) {
+                    SetFileAttributesW(子路径, FILE_ATTRIBUTE_NORMAL);
+                    DeleteFileW(子路径);
+                }
+            }
+        } while (FindNextFileW(句柄, &数据));
+        FindClose(句柄);
+    }
+    if (RemoveDirectoryW(宽路径)) return 0;
+    SetFileAttributesW(宽路径, FILE_ATTRIBUTE_NORMAL);
+    return RemoveDirectoryW(宽路径) ? 0 : -1;
+}
+#endif
+
 int 删除目录(const char* 路径) {
 #ifdef _WIN32
     int 宽长度 = MultiByteToWideChar(CP_UTF8, 0, 路径, -1, NULL, 0);
-    wchar_t* 宽路径 = (wchar_t*)malloc(宽长度 * sizeof(wchar_t));
+    if (宽长度 <= 0) return -1;
+    wchar_t* 宽路径 = (wchar_t*)malloc((size_t)宽长度 * sizeof(wchar_t));
+    if (宽路径 == NULL) return -1;
     MultiByteToWideChar(CP_UTF8, 0, 路径, -1, 宽路径, 宽长度);
-    
-    // 使用 SHFileOperation 递归删除
-    SHFILEOPSTRUCTW 文件操作;
-    memset(&文件操作, 0, sizeof(文件操作));
-    文件操作.wFunc = FO_DELETE;
-    文件操作.pFrom = 宽路径;
-    文件操作.fFlags = FOF_NO_UI | FOF_NOCONFIRMATION;
-    
-    int 结果 = SHFileOperationW(&文件操作);
+    int 结果 = 宽路径删除递归(宽路径);
     free(宽路径);
     return 结果;
 #else
@@ -2999,11 +3070,42 @@ typedef struct {
 static 外部符号项 外部符号缓存[128];
 static int 外部符号缓存数 = 0;
 
+#if defined(_WIN32) && defined(RY_MUSL)
+// musl 静态链接下 msvcrt.dll 是另一套独立 CRT：stdio 缓冲、atexit 链表都是进程级全局状态，
+// 两套 CRT 混用会出现「printf 输出错序」「退出回调不执行」。msvcrt.dll 的 stdio/atexit
+// 符号一律用本进程 musl 的同一份实现（语义相同，且与 打印/退出 共享同一状态）。
+static void* 内建CRT符号(const char* 库名, const char* 符号名) {
+    if (strcasecmp(库名, "msvcrt.dll") != 0 && strcasecmp(库名, "ucrtbase.dll") != 0) return NULL;
+    if (!strcmp(符号名, "printf")) return (void*)printf;
+    if (!strcmp(符号名, "fprintf")) return (void*)fprintf;
+    if (!strcmp(符号名, "sprintf")) return (void*)sprintf;
+    if (!strcmp(符号名, "snprintf")) return (void*)snprintf;
+    if (!strcmp(符号名, "vprintf")) return (void*)vprintf;
+    if (!strcmp(符号名, "vfprintf")) return (void*)vfprintf;
+    if (!strcmp(符号名, "vsprintf")) return (void*)vsprintf;
+    if (!strcmp(符号名, "vsnprintf")) return (void*)vsnprintf;
+    if (!strcmp(符号名, "puts")) return (void*)puts;
+    if (!strcmp(符号名, "putchar")) return (void*)putchar;
+    if (!strcmp(符号名, "fputs")) return (void*)fputs;
+    if (!strcmp(符号名, "fputc")) return (void*)fputc;
+    if (!strcmp(符号名, "fwrite")) return (void*)fwrite;
+    if (!strcmp(符号名, "fflush")) return (void*)fflush;
+    if (!strcmp(符号名, "atexit")) return (void*)atexit;
+    return NULL;
+}
+#endif
+
 // 解析（库, 符号）→ 函数地址；失败即报错中止（外部函数无法以语言层异常表达）。
 static void* 外部符号解析(const char* 库名, const char* 符号名) {
     int i;
     if (库名 == NULL) 库名 = "";
     if (符号名 == NULL) 符号名 = "";
+#if defined(_WIN32) && defined(RY_MUSL)
+    {
+        void* 内建 = 内建CRT符号(库名, 符号名);
+        if (内建 != NULL) return 内建;
+    }
+#endif
     for (i = 0; i < 外部符号缓存数; i++) {
         if (strcmp(外部符号缓存[i].库名, 库名) == 0 &&
             strcmp(外部符号缓存[i].符号名, 符号名) == 0) {
@@ -3923,13 +4025,13 @@ int 抢占式调度运行(int 时间片毫秒) {
         项->线程 = NULL;
         if (抢占尾) 抢占尾->下一个 = 项; else 抢占头 = 项;
         抢占尾 = 项;
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(RY_MUSL)
         if (协 && !协->已完成) {
             项->线程 = CreateThread(NULL, 0, 抢占任务执行, 协, CREATE_SUSPENDED, NULL);
             if (!项->线程) 抢占任务主体(协);   // 线程创建失败：就地串行跑完
         }
 #else
-        // 非 Windows 无 SuspendThread 等价原语：退化为就地串行执行（仍正确完成）。
+        // musl / 非 Windows 无 SuspendThread 等价原语：退化为就地串行执行（仍正确完成）。
         if (协 && !协->已完成) 抢占任务主体(协);
 #endif
         节点 = 节点->下一个;
@@ -4299,7 +4401,11 @@ const char* 读取文件(const char* 路径) {
     }
     free(缓冲);
     缓冲 = 临时;
-    登记静态缓冲(缓冲);
+    // 不能 登记静态缓冲：该缓冲内容写入后不再原地改写，登记会让 字符码/子串 对其
+    // 退化为「每次从串首扫描」——源码动辄数百 KB 时词法/解析整体退化为 O(n²)
+    // （实测 64KB 源码的逐字符扫描 1047ms，副本仅 15ms）。地址可能被 malloc 复用，
+    // 故新地址上残留的旧索引必须作废。
+    作废字符索引(缓冲);
     return 缓冲;
 }
 
@@ -4415,7 +4521,11 @@ int 字节长度(const char* 文本) {
 // 真异步IO：基于线程的异步执行
 #ifdef _WIN32
 #include <process.h>
+#ifdef RY_MUSL
+typedef pthread_t 线程句柄;
+#else
 typedef HANDLE 线程句柄;
+#endif
 #else
 #include <pthread.h>
 typedef pthread_t 线程句柄;
@@ -4435,7 +4545,7 @@ typedef struct {
 static IO任务 IO任务表[最大IO任务];
 static int IO任务数量 = 0;
 
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(RY_MUSL)
 static unsigned __stdcall 异步写入线程(void* arg) {
     IO任务* 任务 = (IO任务*)arg;
     FILE* fp = UTF8打开文件(任务->路径, "w");
@@ -4502,7 +4612,7 @@ int 异步写入文件(const char* 路径, const char* 内容) {
     任务->完成 = 0;
     任务->结果 = 0;
     任务->读取结果 = NULL;
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(RY_MUSL)
     任务->线程 = (HANDLE)_beginthreadex(NULL, 0, 异步写入线程, 任务, 0, NULL);
 #else
     pthread_create(&任务->线程, NULL, 异步写入线程, 任务);
@@ -4519,7 +4629,7 @@ int 异步读取文件(const char* 路径) {
     任务->完成 = 0;
     任务->结果 = 0;
     任务->读取结果 = NULL;
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(RY_MUSL)
     任务->线程 = (HANDLE)_beginthreadex(NULL, 0, 异步读取线程, 任务, 0, NULL);
 #else
     pthread_create(&任务->线程, NULL, 异步读取线程, 任务);
@@ -4553,7 +4663,7 @@ const char* 异步IO等待(int 任务ID) {
     if (任务ID >= 0 && 任务ID < IO任务数量) {
         IO任务* 任务 = &IO任务表[任务ID];
         // 等待线程完成
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(RY_MUSL)
         if (任务->线程) WaitForSingleObject(任务->线程, INFINITE);
 #else
         if (任务->线程) pthread_join(任务->线程, NULL);
@@ -4566,7 +4676,7 @@ const char* 异步IO等待(int 任务ID) {
 int 等待IO完成(int 任务ID) {
     if (任务ID >= 0 && 任务ID < IO任务数量) {
         IO任务* 任务 = &IO任务表[任务ID];
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(RY_MUSL)
         if (任务->线程) WaitForSingleObject(任务->线程, INFINITE);
 #else
         if (任务->线程) pthread_join(任务->线程, NULL);
@@ -5584,10 +5694,15 @@ static void 并行片段主体(void* 参数) {
     片段->结果 = 局部;
 }
 
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(RY_MUSL)
 static DWORD WINAPI 并行片段执行(LPVOID 参数) {
     并行片段主体(参数);
     return 0;
+}
+#elif defined(RY_MUSL)
+static void* 并行片段执行(void* 参数) {
+    并行片段主体(参数);
+    return NULL;
 }
 #endif
 
@@ -5609,7 +5724,7 @@ static int 并行执行(void* 句柄, int 元素数, int 线程数, int 模式, 
         并行片段主体(&单);
         return 单.结果;
     }
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(RY_MUSL)
     并行片段 片段[64];
     HANDLE 线程[64];
     for (int t = 0; t < 64; t++) 线程[t] = NULL;
@@ -5633,6 +5748,33 @@ static int 并行执行(void* 句柄, int 元素数, int 线程数, int 模式, 
             WaitForSingleObject(线程[t], INFINITE);
             CloseHandle(线程[t]);
         }
+    }
+    int 结果 = 0;
+    for (int t = 0; t < 线程数; t++) 结果 += 片段[t].结果;
+    return 结果;
+#elif defined(RY_MUSL)
+    /* musl：必须用 pthread_create，工作线程才有 musl TCB/TLS。 */
+    并行片段 片段[64];
+    pthread_t 线程[64];
+    int 有线程[64];
+    for (int t = 0; t < 64; t++) 有线程[t] = 0;
+    int 每段 = 元素数 / 线程数;
+    int 余数 = 元素数 % 线程数;
+    int 起 = 0;
+    for (int t = 0; t < 线程数; t++) {
+        int 本段 = 每段 + (t < 余数 ? 1 : 0);
+        片段[t].数据 = 数组->数据;
+        片段[t].起 = 起;
+        片段[t].止 = 起 + 本段;
+        片段[t].模式 = 模式;
+        片段[t].参数 = 参数;
+        片段[t].结果 = 0;
+        起 += 本段;
+        if (pthread_create(&线程[t], NULL, 并行片段执行, &片段[t]) == 0) 有线程[t] = 1;
+        else 并行片段主体(&片段[t]);   /* 线程创建失败：本段就地串行 */
+    }
+    for (int t = 0; t < 线程数; t++) {
+        if (有线程[t]) pthread_join(线程[t], NULL);
     }
     int 结果 = 0;
     for (int t = 0; t < 线程数; t++) 结果 += 片段[t].结果;
@@ -5866,7 +6008,7 @@ static int 获取处理器核数(void) {
 #endif
 }
 
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(RY_MUSL)
 static unsigned __stdcall 矩阵乘工作线程(void* 参数) {
 #else
 static void* 矩阵乘工作线程(void* 参数) {
@@ -5894,7 +6036,7 @@ static int 池初始化(int 期望工作线程) {
         池线程序号[i] = i;
         池任务信号[i] = CreateSemaphore(NULL, 0, 0x7FFFFFFF, NULL);
         if (!池任务信号[i]) break;
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(RY_MUSL)
         HANDLE 句柄 = (HANDLE)_beginthreadex(NULL, 0, 矩阵乘工作线程, &池线程序号[i], 0, NULL);
         if (!句柄) break;
         CloseHandle(句柄);

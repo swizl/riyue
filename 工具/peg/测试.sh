@@ -1,8 +1,8 @@
 #!/bin/bash
 # PEG 内核 host/boot 一致性与端到端测试
-cd /d/src/riyue/riyue || exit 1
+cd /d/src/riyue/rylang/riyue || exit 1
 export MSYS2_ARG_CONV_EXCL='*'
-export PATH=/usr/bin:/d/src/riyue/llvm/llvm-build/bin:/c/tools/msys64/mingw64/bin:$PATH
+export PATH=/usr/bin:/d/src/riyue/rylang/llvm/llvm-build/bin:/d/msys2/mingw64/bin:$PATH
 
 WENFA=工具/peg/示例/算术.文法
 SHURU=工具/peg/示例/算术.输入

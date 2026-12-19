@@ -700,9 +700,9 @@
                         "" = 优化命令;
                         如果 (宿主OS长 ?= 0) {
                             // Linux 宿主：opt 取自 riyue 的 llvm-build-linux（工具链前缀）
-                            "/mnt/d/src/riyue/llvm/llvm-build-linux/bin/opt" = 优化命令;
+                            "/mnt/d/src/riyue/rylang/llvm/llvm-build-linux/bin/opt" = 优化命令;
                         } 否则 {
-                            优化命令 + "set \"PATH=D:\\src\\riyue\\llvm\\llvm-build\\bin;C:\\tools\\msys64\\mingw64\\bin;%PATH%\" && opt" = 优化命令;
+                            优化命令 + "set \"PATH=D:\\src\\riyue\\rylang\\llvm\\llvm-build\\bin;D:\\msys2\\mingw64\\bin;%PATH%\" && opt" = 优化命令;
                         }
                         优化命令 + " -O" = 优化命令;
                         优化命令 + 优化级文本 = 优化命令;
@@ -784,9 +784,9 @@
                             ("错误[C014]: --BOLT 需要 Linux 宿主（当前宿主工具链为 Windows，llvm-bolt 不处理 PE）；请改用 --LTO / --PGO")输出错误;
                             (1)退出进程;
                         }
-                        ("/mnt/d/src/riyue/llvm/llvm-build-linux/bin/llvm-bolt")文件存在 = BOLT工具在;
+                        ("/mnt/d/src/riyue/rylang/llvm/llvm-build-linux/bin/llvm-bolt")文件存在 = BOLT工具在;
                         如果 (BOLT工具在 ?= 0) {
-                            ("错误[C014]: --BOLT 需要工具链中的 llvm-bolt（/mnt/d/src/riyue/llvm/llvm-build-linux/bin/llvm-bolt 不存在）；请先按 -DLLVM_ENABLE_PROJECTS=bolt 构建 LLVM，或改用 --LTO / --PGO")输出错误;
+                            ("错误[C014]: --BOLT 需要工具链中的 llvm-bolt（/mnt/d/src/riyue/rylang/llvm/llvm-build-linux/bin/llvm-bolt 不存在）；请先按 -DLLVM_ENABLE_PROJECTS=bolt 构建 LLVM，或改用 --LTO / --PGO")输出错误;
                             (1)退出进程;
                         }
                     }
@@ -816,7 +816,7 @@
                         (生成代码)文本缓冲取整体 = 生成代码文本;
                         (临时ll, 生成代码文本)写入文件 = 结果;
                         "" = 工具链;
-                        "/mnt/d/src/riyue/llvm/llvm-build-linux/bin/" = 工具链;
+                        "/mnt/d/src/riyue/rylang/llvm/llvm-build-linux/bin/" = 工具链;
                         "" = 链接命令;
                         如果 (运行时需重编 ?= 1) {
                             // CPU 特化：运行时按同一 ISA 就地重编（Linux 工具链前缀）。
@@ -1051,7 +1051,7 @@
                     // llvm-as/llc 不经过链接器，可正确读写中文路径，故临时 .ll/.bc 仍放在
                     // 输出路径旁。
                     "" = 链接前置;
-                    链接前置 + "set \"PATH=D:\\src\\riyue\\llvm\\llvm-build\\bin;C:\\tools\\msys64\\mingw64\\bin;%PATH%\" && " = 链接前置;
+                    链接前置 + "set \"PATH=D:\\src\\riyue\\rylang\\llvm\\llvm-build\\bin;D:\\msys2\\mingw64\\bin;%PATH%\" && " = 链接前置;
                     链接前置 + "for /f %i in (\"%RANDOM%\") do " = 链接前置;
                     "" = 链接命令;
                     链接前置 + 链接命令 = 链接命令;
@@ -1138,6 +1138,13 @@
                             链接命令 + " && del /Q riyue_ld_%i.ld" = 链接命令;
                         }
                     } 否则如果 (是否动态库 ?= 1) {
+                        // musl 分支目前只覆盖静态 .exe；DLL 仍依赖 dllcrt2+msvcrt。
+                        ("RY_LIBC")获取环境变量UTF8 = 动态库libc;
+                        如果 (动态库libc ?= "musl") {
+                            ("错误[C010]: RY_LIBC=musl 目前只支持静态 .exe；Windows 动态库仍走 dllcrt2+msvcrt，请取消 RY_LIBC")输出错误;
+                            ("")打印;
+                            (1)退出进程;
+                        }
                         如果 (交叉动态库 ?= 1) {
                             // 阶段5G：aarch64 Windows 动态库（COFF-ARM64）。
                             // 交叉运行时提供 DllMainCRTStartup 与最小 libc 子集，
@@ -1166,11 +1173,11 @@
                         链接命令 + 目标三元组 = 链接命令;
                         链接命令 + " -filetype=obj " = 链接命令;
                         链接命令 + 编译输入bc = 链接命令;
-                        链接命令 + " -o riyue_obj_%i.o && ld.lld -m i386pep --dll C:/tools/msys64/mingw64/lib/dllcrt2.o riyue_obj_%i.o riyue_rt_%i.o" = 链接命令;
+                        链接命令 + " -o riyue_obj_%i.o && ld.lld -m i386pep --dll D:/msys2/mingw64/lib/dllcrt2.o riyue_obj_%i.o riyue_rt_%i.o" = 链接命令;
                         链接命令 + 附加链接参数 = 链接命令;
                         链接命令 + " -o " = 链接命令;
                         链接命令 + "\"" + 输出路径 + "\"" = 链接命令;
-                        链接命令 + " -LC:/tools/msys64/mingw64/lib -LC:/tools/msys64/mingw64/lib/gcc/x86_64-w64-mingw32/16.1.0 -lmingw32 -lmingwex -lmsvcrt -lgcc -lmoldname -lws2_32 -lm -ladvapi32 -lshell32 -luser32 -lkernel32" = 链接命令;
+                        链接命令 + " -LD:/msys2/mingw64/lib -LD:/msys2/mingw64/lib/gcc/x86_64-w64-mingw32/16.2.0 -lmingw32 -lmingwex -lmsvcrt -lgcc -lmoldname -lws2_32 -lm -ladvapi32 -lshell32 -luser32 -lkernel32" = 链接命令;
                         }
                     } 否则如果 (是否动态库 ?= 2) {
                         // ELF 共享库：PIC 目标 + ld.lld --shared。宿主为 Windows，
@@ -1213,6 +1220,8 @@
                             链接命令 + "\"" = 链接命令;
                         }
                     } 否则 {
+                        ("RY_LIBC")获取环境变量UTF8 = 目标libc;
+                        如果 (目标libc ?= "") { "musl" = 目标libc; }
                         如果 (交叉可执行 ?= 1) {
                             // 阶段5G：aarch64 Linux 静态可执行文件（ELF64）。
                             // 交叉运行时提供 _start（退出系统调用 93）与最小 libc 子集，
@@ -1231,6 +1240,96 @@
                             链接命令 + " -c \"源/运行时/交叉运行时.c\" -o riyue_crt_%i.o && ld.lld -m aarch64linux -static -e _start riyue_crt_%i.o riyue_obj_%i.o -o riyue_out_%i && move /Y riyue_out_%i \"" = 链接命令;
                             链接命令 + 输出路径 = 链接命令;
                             链接命令 + "\" && del riyue_crt_%i.o" = 链接命令;
+                        } 否则如果 (目标libc ?= "musl") {
+                            // 可选：RY_LIBC=musl 时改用 rysys 的 musl 静态库（默认 crt2+msvcrt）。
+                            // RY_MUSL_ROOT 指向 musl 安装树（含 include/、win32/、lib/）。
+                            ("RY_MUSL_ROOT")获取环境变量UTF8 = musl根;
+                            如果 (musl根 ?= "") {
+                                0 = 有musl库;
+                                ("..\\..\\rysys\\构建\\musl-riyue\\musl\\lib\\libc.a")文件存在 = 有musl库;
+                                如果 (有musl库 ?= 1) { "..\\..\\rysys\\构建\\musl-riyue\\musl" = musl根; }
+                                否则 {
+                                    ("..\\rysys\\构建\\musl-riyue\\musl\\lib\\libc.a")文件存在 = 有musl库;
+                                    如果 (有musl库 ?= 1) { "..\\rysys\\构建\\musl-riyue\\musl" = musl根; }
+                                    否则 {
+                                        ("rysys\\构建\\musl-riyue\\musl\\lib\\libc.a")文件存在 = 有musl库;
+                                        如果 (有musl库 ?= 1) { "rysys\\构建\\musl-riyue\\musl" = musl根; }
+                                    }
+                                }
+                            }
+                            如果 (musl根 ?= "") {
+                                ("错误[C009]: 找不到 musl 安装树：请设置 RY_MUSL_ROOT 指向含 include/、win32/、lib/ 的目录；或设置 RY_LIBC=newlib 改用 crt2+msvcrt")输出错误;
+                                ("")打印;
+                                (1)退出进程;
+                            }
+                            // LTO / PGO 依赖 clang 驱动做 IR 插桩与位码链接，产物必须链 msvcrt
+                            // 侧的插桩运行时；musl 静态链目前没有对应运行时，显式报错而不是静默忽略。
+                            如果 (高级后端 ?= 1) {
+                                ("错误[C014]: --LTO / --PGO 目前只支持 crt2+msvcrt 链接；请设 RY_LIBC=newlib 后再用")输出错误;
+                                ("")打印;
+                                (1)退出进程;
+                            }
+                            // 运行时对象缓存：否则每个用例都要重编 5377 行 运行时辅助.c。
+                            // 缓存名含源文件 SHA256 前缀与 libc.a 大小，源/库一变就换名；
+                            // 需要强制重编时设 RY_REBUILD_RT=1。
+                            "" = 运行时段;
+                            "" = 缓存基名;
+                            "riyue_rt_%i.o" = 运行时对象;
+                            0 = 运行时已缓存;
+                            ("源/运行时/运行时辅助.c")文件SHA256 = 运行时源哈希;
+                            如果 (运行时源哈希 ?= "") { } 否则 {
+                                (运行时源哈希, 0, 8)子串 = 运行时源短;
+                                (musl根 + "/lib/libc.a")获取文件大小 = musl库大小;
+                                "riyue_rt_musl_" + 运行时源短 = 缓存基名;
+                                (缓存基名, musl库大小)拼数 = 缓存基名;
+                                (缓存基名 + ".o")文件存在 = 运行时已缓存;
+                                ("RY_REBUILD_RT")获取环境变量UTF8 = 强建标志;
+                                (强建标志)长度 = 强建长;
+                                如果 (强建长 > 0) { 0 = 运行时已缓存; }
+                            }
+                            如果 (运行时已缓存 ?= 1) {
+                                (缓存基名 + ".o") = 运行时对象;
+                            } 否则 {
+                                " && clang --target=x86_64-pc-riyue -std=gnu11 -O1 -w -nostdinc -D_WIN32 -DRY_MUSL -I\"" = 运行时段;
+                                运行时段 + musl根 = 运行时段;
+                                运行时段 + "/include\" -I\"" = 运行时段;
+                                运行时段 + musl根 = 运行时段;
+                                运行时段 + "/win32\" -c \"源/运行时/运行时辅助.c\" -o riyue_rt_%i.o" = 运行时段;
+                                如果 (运行时源哈希 ?= "") { } 否则 {
+                                    (运行时段 + " && copy /Y riyue_rt_%i.o \"" + 缓存基名 + ".o\"") = 运行时段;
+                                }
+                            }
+                            链接命令 + " && llc" = 链接命令;
+                            链接命令 + llc优化参数 = 链接命令;
+                            链接命令 + " -mtriple=" = 链接命令;
+                            链接命令 + 目标三元组 = 链接命令;
+                            链接命令 + " -filetype=obj " = 链接命令;
+                            链接命令 + 编译输入bc = 链接命令;
+                            链接命令 + " -o riyue_obj_%i.o" = 链接命令;
+                            链接命令 + 运行时段 = 链接命令;
+                            链接命令 + " && ld.lld -m i386pep --entry musl_entry --stack 67108864 riyue_obj_%i.o " = 链接命令;
+                            链接命令 + 运行时对象 = 链接命令;
+                            链接命令 + 附加链接参数 = 链接命令;
+                            链接命令 + " -o riyue_out_%i.exe \"" = 链接命令;
+                            链接命令 + musl根 = 链接命令;
+                            链接命令 + "/lib/start.o\" \"" = 链接命令;
+                            链接命令 + musl根 = 链接命令;
+                            链接命令 + "/lib/stub.o\" \"" = 链接命令;
+                            链接命令 + musl根 = 链接命令;
+                            链接命令 + "/lib/ry_syscall.o\" \"" = 链接命令;
+                            链接命令 + musl根 = 链接命令;
+                            链接命令 + "/lib/setjmp_win64.o\" \"" = 链接命令;
+                            链接命令 + musl根 = 链接命令;
+                            链接命令 + "/lib/emutls.o\" \"" = 链接命令;
+                            链接命令 + musl根 = 链接命令;
+                            链接命令 + "/lib/rywin_shim.o\" \"" = 链接命令;
+                            链接命令 + musl根 = 链接命令;
+                            链接命令 + "/lib/libc.a\" -LD:/msys2/mingw64/lib -lkernel32 -ladvapi32 -lshell32 -lws2_32 && move /Y riyue_out_%i.exe " = 链接命令;
+                            如果 (出后缀 ?= "exe") {
+                                链接命令 + "\"" + 输出路径 + "\"" = 链接命令;
+                            } 否则 {
+                                链接命令 + "\"" + 输出路径 + ".exe\"" = 链接命令;
+                            }
                         } 否则 {
                         (优化级别)优化级别文本 = 高级级文本;
                         如果 (高级后端 ?= 1) {
@@ -1244,7 +1343,7 @@
                             链接命令 + 编译输入bc = 链接命令;
                             链接命令 + " riyue_rt_%i.o" = 链接命令;
                             链接命令 + 附加链接参数 = 链接命令;
-                            链接命令 + " -LC:/tools/msys64/mingw64/lib -LC:/tools/msys64/mingw64/lib/gcc/x86_64-w64-mingw32/16.1.0 -lmingw32 -lmingwex -lmsvcrt -lgcc -lmoldname -lws2_32 -lm -ladvapi32 -lshell32 -luser32 -lkernel32 -o riyue_out_%i.exe && move /Y riyue_out_%i.exe " = 链接命令;
+                            链接命令 + " -LD:/msys2/mingw64/lib -LD:/msys2/mingw64/lib/gcc/x86_64-w64-mingw32/16.2.0 -lmingw32 -lmingwex -lmsvcrt -lgcc -lmoldname -lws2_32 -lm -ladvapi32 -lshell32 -luser32 -lkernel32 -o riyue_out_%i.exe && move /Y riyue_out_%i.exe " = 链接命令;
                             如果 (出后缀 ?= "exe") {
                                 链接命令 + "\"" + 输出路径 + "\"" = 链接命令;
                             } 否则 {
@@ -1259,9 +1358,9 @@
                         链接命令 + 编译输入bc = 链接命令;
                         // --stack 64MB：编译器按 AST 递归，深嵌套（数百层）在默认 1MB 栈下
                         // 会直接段错误；保留值只是虚拟预留，不占提交内存。宿主链同值。
-                        链接命令 + " -o riyue_obj_%i.o && ld.lld -m i386pep --stack 67108864 C:/tools/msys64/mingw64/lib/crt2.o riyue_obj_%i.o riyue_rt_%i.o" = 链接命令;
+                        链接命令 + " -o riyue_obj_%i.o && ld.lld -m i386pep --stack 67108864 D:/msys2/mingw64/lib/crt2.o riyue_obj_%i.o riyue_rt_%i.o" = 链接命令;
                         链接命令 + 附加链接参数 = 链接命令;
-                        链接命令 + " -o riyue_out_%i.exe -LC:/tools/msys64/mingw64/lib -LC:/tools/msys64/mingw64/lib/gcc/x86_64-w64-mingw32/16.1.0 -lmingw32 -lmingwex -lmsvcrt -lgcc -lmoldname -lws2_32 -lm -ladvapi32 -lshell32 -luser32 -lkernel32 && move /Y riyue_out_%i.exe " = 链接命令;
+                        链接命令 + " -o riyue_out_%i.exe -LD:/msys2/mingw64/lib -LD:/msys2/mingw64/lib/gcc/x86_64-w64-mingw32/16.2.0 -lmingw32 -lmingwex -lmsvcrt -lgcc -lmoldname -lws2_32 -lm -ladvapi32 -lshell32 -luser32 -lkernel32 && move /Y riyue_out_%i.exe " = 链接命令;
                         如果 (出后缀 ?= "exe") {
                             链接命令 + "\"" + 输出路径 + "\"" = 链接命令;
                         } 否则 {

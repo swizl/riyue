@@ -4,7 +4,7 @@
 # 相对 -O0 的提速倍率，结论写入 阶段/基准.log。
 #
 # 环境要点（历史踩坑，勿删）：
-#   1. 本机 bash 解析到 WSL → 必须用 C:\tools\msys64\usr\bin\bash.exe 启动本脚本；
+#   1. 本机 bash 解析到 WSL → 必须用 rysys 的 D:\msys2\usr\bin\bash.exe 启动本脚本；
 #   2. MSYS_NO_PATHCONV=1：防止中文相对路径（基准/…、阶段/…）被 MSYS 改写；
 #   3. 运行 日月.exe 需要 mingw64\bin 在 PATH（否则 0xC0000139 ENTRYPOINT_NOT_FOUND）；
 #      链接期的 opt/llc/ld.lld 由 日月.exe 内部 cmd 以绝对 PATH 注入，无需外部 PATH，
@@ -17,10 +17,10 @@
 #      1 次再计时，且多轮取最小值；
 #   6. bash 变量名只允许 ASCII → 变量用英文，中文仅出现在函数名与输出文案里。
 # 用法：bash 基准/跑基准.sh   （REPS=5 可调整计时轮数，默认 7）
-export PATH=/d/src/riyue/llvm/llvm-build/bin:/c/tools/msys64/mingw64/bin:/usr/bin:/bin:$PATH
+export PATH=/d/src/riyue/rylang/llvm/llvm-build/bin:/d/msys2/mingw64/bin:/usr/bin:/bin:$PATH
 export MSYS_NO_PATHCONV=1
 
-REPO=/d/src/riyue/riyue
+REPO=/d/src/riyue/rylang/riyue
 BENCHREL="阶段/gate/bench"
 BENCH="$REPO/$BENCHREL"
 LOG="$REPO/阶段/基准.log"

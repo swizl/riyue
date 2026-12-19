@@ -1,7 +1,7 @@
 #!/bin/bash
-export PATH=/d/src/riyue/llvm/llvm-build/bin:/mingw64/bin:$PATH
+export PATH=/d/src/riyue/rylang/llvm/llvm-build/bin:/mingw64/bin:$PATH
 export MSYS_NO_PATHCONV=1
-cd /d/src/riyue/riyue
+cd /d/src/riyue/rylang/riyue
 PASS=0; FAIL=0; FAILS=""
 for f in "$@"; do
   [ -f "$f" ] || { echo "SKIP: $f (no file)"; continue; }

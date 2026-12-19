@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # S4.2b 基础设施回归：CST 模式忽略 {…}（与解释器一致），AST 模式执行 {…} 建树
-cd /d/src/riyue/riyue
+cd /d/src/riyue/rylang/riyue
 export MSYS2_ARG_CONV_EXCL='*'
-export PATH=/usr/bin:/d/src/riyue/llvm/llvm-build/bin:/c/tools/msys64/mingw64/bin:$PATH
+export PATH=/usr/bin:/d/src/riyue/rylang/llvm/llvm-build/bin:/d/msys2/mingw64/bin:$PATH
 bad=0
 ./日月.exe 工具/peg/主程序.心 阶段/peg_cli.exe || bad=1
 ./阶段/peg_cli.exe 生成 工具/peg/示例/动作.文法 阶段/动作_cst.心 || bad=1

@@ -1685,14 +1685,35 @@ LLVM函数* 代码生成器::确保函数签名(恒常 函数& 函数,
     // 运行时 .o 已由 `运行时对象路径()` 复制为纯 ASCII 临时名，可安全交给链接器。
     文本 链接命令;
 #如果定义 _WIN32
-    链接命令 = 交叉ELF
-        ? ("set \"PATH=D:\\src\\riyue\\llvm\\llvm-build\\bin;C:\\tools\\msys64\\mingw64\\bin;%PATH%\" && clang --target=" + 目标三元组.str() +
+    // 默认用 musl 静态库（产物零 msvcrt 依赖）；显式设置 RY_LIBC=newlib 才回到 crt2+msvcrt。
+    // RY_MUSL_ROOT 指向 musl 安装树（含 include/、win32/、lib/），未设置时自动探测。
+    恒常 文本 环境libc = 读环境变量UTF8("RY_LIBC");
+    恒常 真假型 用musl = (!交叉ELF && 环境libc != "newlib");
+    文本 musl根;
+    如果 (用musl) {
+        musl根 = 读环境变量UTF8("RY_MUSL_ROOT");
+        如果 (musl根.empty()) musl根 = 默认musl根();
+        如果 (musl根.empty())
+            抛出 运行时异常("找不到 musl 安装树：请设置 RY_MUSL_ROOT 指向含 include/、win32/、lib/ 的目录；或设置 RY_LIBC=newlib 改用 crt2+msvcrt");
+    }
+    如果 (交叉ELF) {
+        链接命令 = "set \"PATH=D:\\src\\riyue\\rylang\\llvm\\llvm-build\\bin;D:\\msys2\\mingw64\\bin;%PATH%\" && clang --target=" + 目标三元组.str() +
            " -ffreestanding -nostdlibinc -O1 -c \"源/运行时/交叉运行时.c\" -o " + 临时运行时名 +
-           " && ld.lld -m aarch64linux -static -e _start " + 临时运行时名 + " " + 临时对象名 + " -o " + 临时可执行名)
-        : ("set \"PATH=D:\\src\\riyue\\llvm\\llvm-build\\bin;C:\\tools\\msys64\\mingw64\\bin;%PATH%\" && ld.lld -m i386pep --stack 67108864 C:/tools/msys64/mingw64/lib/crt2.o " +
+           " && ld.lld -m aarch64linux -static -e _start " + 临时运行时名 + " " + 临时对象名 + " -o " + 临时可执行名;
+    } 否则 如果 (用musl) {
+        // 用 musl 头重新编译运行时，再与 musl 静态库/启动对象一起链接。
+        链接命令 = "set \"PATH=D:\\src\\riyue\\rylang\\llvm\\llvm-build\\bin;D:\\msys2\\mingw64\\bin;%PATH%\" && clang --target=x86_64-pc-riyue -std=gnu11 -O1 -w -nostdinc -D_WIN32 -DRY_MUSL -I\"" + musl根 + "/include\" -I\"" + musl根 + "/win32\" -c \"源/运行时/运行时辅助.c\" -o " + 临时运行时名 +
+           " && ld.lld -m i386pep --entry musl_entry --stack 67108864 " + 临时对象名 + " " + 临时运行时名 + 附加链接参数 +
+           " -o " + 临时可执行名 +
+           " \"" + musl根 + "/lib/start.o\" \"" + musl根 + "/lib/stub.o\" \"" + musl根 + "/lib/ry_syscall.o\" \"" + musl根 + "/lib/setjmp_win64.o\" \"" + musl根 + "/lib/emutls.o\" \"" + musl根 + "/lib/rywin_shim.o\" \"" + musl根 + "/lib/libc.a\"" +
+           " -LD:/msys2/mingw64/lib -lkernel32 -ladvapi32 -lshell32 -lws2_32";
+    } 否则 {
+        链接命令 = "set \"PATH=D:\\src\\riyue\\rylang\\llvm\\llvm-build\\bin;D:\\msys2\\mingw64\\bin;%PATH%\" && ld.lld -m i386pep --stack 67108864 D:/msys2/mingw64/lib/crt2.o " +
            临时对象名 + " " + 运行时对象路径() + 附加链接参数 + " -o " + 临时可执行名 +
-           " -LC:/tools/msys64/mingw64/lib -LC:/tools/msys64/mingw64/lib/gcc/x86_64-w64-mingw32/16.1.0 -lmingw32 -lmingwex -lmsvcrt -lgcc -lmoldname -lws2_32 -lm -ladvapi32 -lshell32 -luser32 -lkernel32");
+           " -LD:/msys2/mingw64/lib -LD:/msys2/mingw64/lib/gcc/x86_64-w64-mingw32/16.2.0 -lmingw32 -lmingwex -lmsvcrt -lgcc -lmoldname -lws2_32 -lm -ladvapi32 -lshell32 -luser32 -lkernel32";
+    }
 #否则
+    恒常 真假型 用musl = 假值;
     // Linux 宿主：clang / ld.lld 一律取自 riyue 源码树构建的 llvm-build-linux（工具链目录()），
     // 不使用发行版 clang。宿主可执行文件由 clang 驱动（-fuse-ld=lld 仍解析到同一份 ld.lld），
     // 运行时 .o 已是 ELF 目标，libc/线程/动态装载库走宿主默认搜索路径。
@@ -1706,7 +1727,7 @@ LLVM函数* 代码生成器::确保函数签名(恒常 函数& 函数,
 #结束
     整数型 链接结果 = 执行命令(链接命令);
     std::remove(临时对象名.c_str());
-    如果 (交叉ELF) std::remove(临时运行时名.c_str());
+    如果 (交叉ELF || 用musl) std::remove(临时运行时名.c_str());
     如果 (链接结果 != 0) 抛出 运行时异常(交叉ELF
         ? "交叉链接失败：交叉运行时仅提供 malloc/free/memcpy/memmove/memset/strlen/strcmp/strdup/atoi/sprintf 与字符串位置到字节位置换算，程序若使用打印/文件/网络/线程等宿主运行时函数则无法链接"
         : "链接失败");
@@ -1807,7 +1828,7 @@ LLVM函数* 代码生成器::确保函数签名(恒常 函数& 函数,
     // 共享库不链入运行时（printf/malloc 等留作未定义符号，运行时解析）；工具链用绝对目录。
     文本 链接命令;
 #如果定义 _WIN32
-    链接命令 = "set \"PATH=D:\\src\\riyue\\llvm\\llvm-build\\bin;C:\\tools\\msys64\\mingw64\\bin;%PATH%\" && ld.lld -m " +
+    链接命令 = "set \"PATH=D:\\src\\riyue\\rylang\\llvm\\llvm-build\\bin;D:\\msys2\\mingw64\\bin;%PATH%\" && ld.lld -m " +
         链接仿真 + " --shared " + 临时对象名 + 附加链接参数 + " -o " + 临时共享库名;
 #否则
     // Linux 宿主：ld.lld 取自 riyue 的 llvm-build-linux（工具链目录()）。
@@ -1827,6 +1848,12 @@ LLVM函数* 代码生成器::确保函数签名(恒常 函数& 函数,
 // 注意：DLL 必须直接写到目标名 —— DLL 会把自身文件名内嵌为「导入名」，
 // 若先建临时名再改名，调用方将按临时名去找 DLL 而失败。
 虚空型 代码生成器::生成动态库() {
+#如果定义 _WIN32
+    // musl 分支目前只覆盖静态 .exe；DLL 仍依赖 dllcrt2+msvcrt，避免静默忽略用户的选择。
+    如果 (读环境变量UTF8("RY_LIBC") == "musl") {
+        抛出 运行时异常("RY_LIBC=musl 目前只支持静态 .exe；Windows 动态库仍走 dllcrt2 + msvcrt，请取消 RY_LIBC");
+    }
+#结束
     如果 (启用优化) {
         运行优化Pass();
     }
@@ -1888,12 +1915,12 @@ LLVM函数* 代码生成器::确保函数签名(恒常 函数& 函数,
     文本 链接命令;
 #如果定义 _WIN32
     链接命令 = 交叉PE
-        ? ("set \"PATH=D:\\src\\riyue\\llvm\\llvm-build\\bin;C:\\tools\\msys64\\mingw64\\bin;%PATH%\" && clang --target=" + 目标三元组.str() +
+        ? ("set \"PATH=D:\\src\\riyue\\rylang\\llvm\\llvm-build\\bin;D:\\msys2\\mingw64\\bin;%PATH%\" && clang --target=" + 目标三元组.str() +
            " -ffreestanding -nostdlibinc -O1 -c \"源/运行时/交叉运行时.c\" -o " + 临时运行时名 +
            " && ld.lld -m arm64pe --dll --no-insert-timestamp " + 临时运行时名 + " " + 临时对象名 + " -o \"" + 输出文件名 + "\"")
-        : ("set \"PATH=D:\\src\\riyue\\llvm\\llvm-build\\bin;C:\\tools\\msys64\\mingw64\\bin;%PATH%\" && ld.lld -m i386pep --dll C:/tools/msys64/mingw64/lib/dllcrt2.o " +
+        : ("set \"PATH=D:\\src\\riyue\\rylang\\llvm\\llvm-build\\bin;D:\\msys2\\mingw64\\bin;%PATH%\" && ld.lld -m i386pep --dll D:/msys2/mingw64/lib/dllcrt2.o " +
            临时对象名 + " " + 运行时对象路径() + 附加链接参数 + " -o \"" + 输出文件名 + "\"" +
-           " -LC:/tools/msys64/mingw64/lib -LC:/tools/msys64/mingw64/lib/gcc/x86_64-w64-mingw32/16.1.0 -lmingw32 -lmingwex -lmsvcrt -lgcc -lmoldname -lws2_32 -lm -ladvapi32 -lshell32 -luser32 -lkernel32");
+           " -LD:/msys2/mingw64/lib -LD:/msys2/mingw64/lib/gcc/x86_64-w64-mingw32/16.2.0 -lmingw32 -lmingwex -lmsvcrt -lgcc -lmoldname -lws2_32 -lm -ladvapi32 -lshell32 -luser32 -lkernel32");
 #否则
     // Linux 宿主：x86_64 PE 动态库需要目标 crt（dllcrt2.o）与 msvcrt，宿主链不具备，
     // 与「交叉目标缺 crt/libc」同一诊断；aarch64-windows 交叉动态库仅依赖交叉运行时，仍可用。
@@ -1959,7 +1986,7 @@ LLVM函数* 代码生成器::确保函数签名(恒常 函数& 函数,
     真假型 是WASI = 目标三元组.str().find("wasi") != 文本::npos;
     文本 临时运行时名 = "riyue_crt_" + 唯一 + ".o";
 #如果定义 _WIN32
-    恒常 文本 环境前缀 = "set \"PATH=D:\\src\\riyue\\llvm\\llvm-build\\bin;C:\\tools\\msys64\\mingw64\\bin;%PATH%\" && ";
+    恒常 文本 环境前缀 = "set \"PATH=D:\\src\\riyue\\rylang\\llvm\\llvm-build\\bin;D:\\msys2\\mingw64\\bin;%PATH%\" && ";
     恒常 文本 编译器路径 = "clang";
     恒常 文本 链接器路径 = "wasm-ld";
 #否则

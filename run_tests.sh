@@ -9,14 +9,14 @@ cd "$(dirname "$0")" || exit 9
 case "$(uname -s)" in
     Linux)
         export PATH=/usr/bin:/bin:$PATH
-        LLVM_BIN=/mnt/d/src/riyue/llvm/llvm-build-linux/bin
+        LLVM_BIN=/mnt/d/src/riyue/rylang/llvm/llvm-build-linux/bin
         RT_LIBS="-lpthread -ldl -lm"
         OUT_EXE=./out_t
         SELFTEST_EXE=./_rt_selftest.exe
         C_SHARED_FLAGS="-fPIC"
         ;;
     *)
-        LLVM_BIN=/d/src/riyue/llvm/llvm-build/bin
+        LLVM_BIN=/d/src/riyue/rylang/llvm/llvm-build/bin
         export PATH="$LLVM_BIN:/usr/bin:/bin:/mingw64/bin:$PATH"
         export MSYS_NO_PATHCONV=1
         RT_LIBS="-lws2_32 -lm"
@@ -42,6 +42,63 @@ case "$(uname -s)" in
         }
         ;;
 esac
+
+# rysys 自带 busybox（构建产物 ../usr/bin 下的 diff / cmp applet）：追加到 PATH 末尾，
+# 只在宿主没装 diffutils 时被用到；该目录不存在时静默跳过。
+if [ -x ../usr/bin/diff ] && [ -x ../usr/bin/cmp ]; then
+    PATH="$PATH:$(cd ../usr/bin && pwd -W)"
+    export PATH
+fi
+
+# rysys（D:\msys2）默认不带 diffutils：缺少 diff/cmp 时补齐最小实现，
+# 否则依赖它们的断言会假失败（跳转、库发射一致性），析构IR 则会静默假通过。
+# 判定一律走 sha256sum（rysys 自带 coreutils），不做逐行差异。
+if ! command -v cmp > /dev/null 2>&1; then
+    cmp() {
+        local a="" b="" arg h1="" h2=""
+        for arg in "$@"; do
+            case "$arg" in
+                -*) ;;
+                *) if [ -z "$a" ]; then a=$arg; else b=$arg; fi ;;
+            esac
+        done
+        read -r h1 _ < <(sha256sum "$a" 2>/dev/null)
+        read -r h2 _ < <(sha256sum "$b" 2>/dev/null)
+        [ -n "$h1" ] && [ "$h1" = "$h2" ]
+    }
+fi
+if ! command -v diff > /dev/null 2>&1; then
+    diff() {
+        # 只支撑 -q / -u 的「是否相同」判定；-u 无法产出逐行差异，仅提示。
+        local a="" b="" arg u=0
+        for arg in "$@"; do
+            case "$arg" in
+                -u) u=1 ;;
+                -*) ;;
+                *) if [ -z "$a" ]; then a=$arg; else b=$arg; fi ;;
+            esac
+        done
+        cmp "$a" "$b" && return 0
+        [ "$u" = "1" ] && echo "（未安装 diffutils：$a 与 $b 不同，无法输出逐行差异）"
+        return 1
+    }
+fi
+
+# C 互操作的目标文件必须与日月产物使用同一套 libc。日月默认链接 musl（产物零 msvcrt
+# 导入），而宿主 clang 编出的 .o 会引用 mingw 的 __mingw_printf；两者混链必然未定义符号。
+# 故默认 musl 时改用 musl 头 + x86_64-pc-riyue 目标编译 C 侧对象；RY_LIBC=newlib 时维持原样。
+C_INTEROP_CFLAGS=""
+if [ "$(uname -s)" != "Linux" ] && [ "${RY_LIBC:-}" != "newlib" ]; then
+    for cand in ../../rysys/构建/musl-riyue/musl ../rysys/构建/musl-riyue/musl rysys/构建/musl-riyue/musl; do
+        if [ -f "$cand/lib/libc.a" ]; then
+            C_INTEROP_CFLAGS="--target=x86_64-pc-riyue -nostdinc -D_WIN32 -I$cand/include -I$cand/win32"
+            break
+        fi
+    done
+    if [ -z "$C_INTEROP_CFLAGS" ]; then
+        echo "WARN: 未找到 musl 安装树，C 互操作自测按宿主 clang 编译（可能与 musl 产物链接失败）"
+    fi
+fi
 
 # 门禁：全量跑时 Pass 不得低于用例总数，Fail 必须为 0（当前 示例/*.心 共 235 个 + 库发射一致性 1 项 = 236）。
 # 约束：本脚本必须单独串行运行——不得与其他编译/回归任务并发（两份 LLVM 工具链
@@ -94,7 +151,10 @@ fi
 PASS=0
 FAIL=0
 FAIL_LIST=""
-TIMEOUT_COMPILE=120
+# 历史：自举前端曾在 30-50KB 源码上超线性变慢（O(n²)）。根因是 读取文件 的缓冲区被
+# 登记为「静态缓冲」，字符码/子串 对静态缓冲一律从串首扫描。2026-12-15 修复后
+# 64KB 源码仅数秒；1800s 仅作为死循环兜底保留。
+TIMEOUT_COMPILE=1800
 TIMEOUT_RUN=30
 COMPILE_RETRY=2
 
@@ -177,12 +237,12 @@ CASE_NO=0
 # 示例/C互操作/链接用例.心 不定义这两个符号，靠链接期附加输入解析，验证「C → .o/.a → 日月」
 # 的混合链接入口。计入门禁（失败即 Fail+1），但不计入 Pass（Pass 只统计 示例/*.心）。
 链接互操作自测() {
-    "$LLVM_BIN/clang" -finput-charset=UTF-8 -fexec-charset=UTF-8 -O2 -c \
+    "$LLVM_BIN/clang" $C_INTEROP_CFLAGS -finput-charset=UTF-8 -fexec-charset=UTF-8 -O2 -c \
         示例/C互操作/链接加法.c -o _clink_add.o 2> 阶段/.clink_cmp \
-        && "$LLVM_BIN/clang" -finput-charset=UTF-8 -fexec-charset=UTF-8 -O2 -c \
+        && "$LLVM_BIN/clang" $C_INTEROP_CFLAGS -finput-charset=UTF-8 -fexec-charset=UTF-8 -O2 -c \
             示例/C互操作/链接乘法.c -o _clink_mul.o 2>> 阶段/.clink_cmp \
         && "$LLVM_BIN/llvm-ar" rcs _clink.a _clink_mul.o 2>> 阶段/.clink_cmp \
-        && "$LLVM_BIN/clang" -finput-charset=UTF-8 -fexec-charset=UTF-8 -O2 -c \
+        && "$LLVM_BIN/clang" $C_INTEROP_CFLAGS -finput-charset=UTF-8 -fexec-charset=UTF-8 -O2 -c \
             示例/C互操作/链接减法.c -o _clink_sub.o 2>> 阶段/.clink_cmp \
         && mkdir -p _clink_lib \
         && "$LLVM_BIN/llvm-ar" rcs _clink_lib/libclink_sub.a _clink_sub.o 2>> 阶段/.clink_cmp
@@ -387,12 +447,15 @@ CASE_NO=0
 # PGO 走「生成 → 运行采样 → llvm-profdata 合并 → 使用」完整链路；
 # 采样目录必须为 ASCII（clang 按 ANSI 代码页解释中文路径会生成乱码目录）。
 # 计入门禁（失败即 Fail+1），但不计入 Pass（Pass 只统计 示例/*.心）。
+# 跑完的标准输出比对逻辑同上。
 LTO与PGO自测() {
     rm -f out_t out_t.exe
     rm -rf _pgo_smoke
     expected=$(cat 示例/定宽测试.期望)
+    # LTO / PGO 走 clang 驱动的插桩与位码链接，插桩运行时是 msvcrt 侧产物；
+    # musl 静态链没有对应运行时（编译期报 C014），故本自测固定 RY_LIBC=newlib。
 
-    timeout $TIMEOUT_COMPILE ./日月.exe --LTO 示例/定宽测试.心 out_t > /dev/null 2> 阶段/.lto_cmp
+    RY_LIBC=newlib timeout $TIMEOUT_COMPILE ./日月.exe --LTO 示例/定宽测试.心 out_t > /dev/null 2> 阶段/.lto_cmp
     if [ $? -ne 0 ]; then
         echo "FAIL: LTO（编译失败）"
         sed 's/\r//' 阶段/.lto_cmp | head -5
@@ -407,7 +470,7 @@ LTO与PGO自测() {
     fi
 
     mkdir -p _pgo_smoke
-    timeout $TIMEOUT_COMPILE ./日月.exe --PGO生成=_pgo_smoke 示例/定宽测试.心 out_t > /dev/null 2> 阶段/.pgo_cmp
+    timeout $TIMEOUT_COMPILE RY_LIBC=newlib ./日月.exe --PGO生成=_pgo_smoke 示例/定宽测试.心 out_t > /dev/null 2> 阶段/.pgo_cmp
     if [ $? -ne 0 ]; then
         echo "FAIL: PGO 生成（编译失败）"
         sed 's/\r//' 阶段/.pgo_cmp | head -5
@@ -431,7 +494,7 @@ LTO与PGO自测() {
         return 1
     fi
     rm -f out_t out_t.exe
-    timeout $TIMEOUT_COMPILE ./日月.exe --PGO使用=_pgo_smoke/merged.profdata 示例/定宽测试.心 out_t > /dev/null 2> 阶段/.pgo_cmp
+    timeout $TIMEOUT_COMPILE RY_LIBC=newlib ./日月.exe --PGO使用=_pgo_smoke/merged.profdata 示例/定宽测试.心 out_t > /dev/null 2> 阶段/.pgo_cmp
     if [ $? -ne 0 ]; then
         echo "FAIL: PGO 使用（编译失败）"
         sed 's/\r//' 阶段/.pgo_cmp | head -5
@@ -1039,10 +1102,10 @@ EOF
 
 # b7 库驱动发射一致性：直接编译 → 导出 AST 库 → 由库发射，三份 .ll 必须字节一致。
 # 覆盖无导入小样（简单测试/闭包）、多特性语法（新语法全面测试）、含导入（JSON测试）。
-# 依赖 rydb 命令行（D:\src\rydb\构建\命令行.exe）；缺失时跳过，不计入通过数。
+# 依赖 rydb 命令行（D:\src\riyue\rydb\构建\命令行.exe）；缺失时跳过，不计入通过数。
 # 临时文件放仓库根（ASCII 路径）：clang 按 ANSI 代码页解释中文目录名会产出乱码目录。
 库发射一致性自测() {
-    RYDB_CLI=/d/src/rydb/构建/命令行.exe
+    RYDB_CLI=/d/src/riyue/rydb/构建/命令行.exe
     if [ ! -f "$RYDB_CLI" ]; then
         echo "SKIP: 库发射一致性（缺少 $RYDB_CLI）"
         return 0

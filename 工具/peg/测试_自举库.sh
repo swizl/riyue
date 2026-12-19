@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -e
-cd /d/src/riyue/riyue
+cd /d/src/riyue/rylang/riyue
 export MSYS2_ARG_CONV_EXCL='*'
-export PATH=/usr/bin:/d/src/riyue/llvm/llvm-build/bin:/c/tools/msys64/mingw64/bin:$PATH
+export PATH=/usr/bin:/d/src/riyue/rylang/llvm/llvm-build/bin:/d/msys2/mingw64/bin:$PATH
 
 ./日月.exe 工具/peg/主程序.心 阶段/peg_cli.exe >/dev/null
 阶段/peg_cli.exe 生成自举库 工具/日月/日月.文法 自举/解析器.心
