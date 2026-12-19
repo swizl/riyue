@@ -1143,6 +1143,64 @@ EOF
     fi
 }
 
+# V0 契约运行时断言自测（2026-12-19）：`@前置` 为假时，双链产物都必须打印
+# `错误[C026]: 契约失败: …` 并以退出码 1 中止。
+# 计入门禁（失败即 Fail+1），但不计入 Pass（Pass 只统计 示例/*.心）。
+契约断言自测() {
+    rm -f 阶段/.qa_失败.心 阶段/.qa_自举.exe 阶段/.qa_自举.exe.ll 阶段/.qa_自举.exe.bc 阶段/.qa_自举.err 阶段/.qa_自举.out
+    rm -f 阶段/.qa_宿主.exe 阶段/.qa_宿主.exe.ll 阶段/.qa_宿主.exe.bc 阶段/.qa_宿主.err 阶段/.qa_宿主.out
+    cat > 阶段/.qa_失败.心 <<'EOF'
+@前置{1 > 2}
+函数 (值:整数)受检(空) {
+    (值)打印;
+}
+
+函数 主程序 {
+    (7)受检;
+}
+EOF
+    timeout $TIMEOUT_COMPILE ./日月.exe 阶段/.qa_失败.心 阶段/.qa_自举.exe > /dev/null 2> 阶段/.qa_自举.err
+    if [ ! -f 阶段/.qa_自举.exe ]; then
+        echo "FAIL: 契约断言（自举链未产出可执行文件）"
+        sed 's/\r//' 阶段/.qa_自举.err | head -5
+        return 1
+    fi
+    timeout $TIMEOUT_RUN 阶段/.qa_自举.exe > /dev/null 2> 阶段/.qa_自举.out
+    qa_rc=$?
+    if [ "$qa_rc" -ne 1 ]; then
+        echo "FAIL: 契约断言（自举链退出码 $qa_rc，期望 1）"
+        sed 's/\r//' 阶段/.qa_自举.out | head -5
+        return 1
+    fi
+    if ! grep -q -F "错误[C026]" 阶段/.qa_自举.out; then
+        echo "FAIL: 契约断言（自举链未输出 C026）"
+        sed 's/\r//' 阶段/.qa_自举.out | head -5
+        return 1
+    fi
+    timeout $TIMEOUT_COMPILE ./引导.exe 阶段/.qa_失败.心 阶段/.qa_宿主.exe > /dev/null 2> 阶段/.qa_宿主.err
+    if [ ! -f 阶段/.qa_宿主.exe ]; then
+        echo "FAIL: 契约断言（宿主链未产出可执行文件）"
+        sed 's/\r//' 阶段/.qa_宿主.err | head -5
+        return 1
+    fi
+    timeout $TIMEOUT_RUN 阶段/.qa_宿主.exe > /dev/null 2> 阶段/.qa_宿主.out
+    qa_rc=$?
+    if [ "$qa_rc" -ne 1 ]; then
+        echo "FAIL: 契约断言（宿主链退出码 $qa_rc，期望 1）"
+        sed 's/\r//' 阶段/.qa_宿主.out | head -5
+        return 1
+    fi
+    if ! grep -q -F "错误[C026]" 阶段/.qa_宿主.out; then
+        echo "FAIL: 契约断言（宿主链未输出 C026）"
+        sed 's/\r//' 阶段/.qa_宿主.out | head -5
+        return 1
+    fi
+    rm -f 阶段/.qa_失败.心 阶段/.qa_自举.exe 阶段/.qa_自举.exe.ll 阶段/.qa_自举.exe.bc 阶段/.qa_自举.err 阶段/.qa_自举.out
+    rm -f 阶段/.qa_宿主.exe 阶段/.qa_宿主.exe.ll 阶段/.qa_宿主.exe.bc 阶段/.qa_宿主.err 阶段/.qa_宿主.out
+    echo "OK: 契约断言（双链：C026 + 退出码 1）"
+    return 0
+}
+
 专项自测() {
     # 前置构建：示例/C互操作测试.心 运行期要加载 ./_cinterop.dll，分片模式也必须先
     # 构建，否则该用例必然失败（缺的是依赖，不是用例本身）。
@@ -1193,6 +1251,10 @@ EOF
     if ! 栈对齐自测; then
         FAIL=$((FAIL + 1))
         FAIL_LIST="$FAIL_LIST 栈对齐"
+    fi
+    if ! 契约断言自测; then
+        FAIL=$((FAIL + 1))
+        FAIL_LIST="$FAIL_LIST 契约断言"
     fi
     if ! ABI导出自测; then
         FAIL=$((FAIL + 1))
