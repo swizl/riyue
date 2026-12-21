@@ -10,8 +10,17 @@ export PATH="/d/src/riyue/rylang/llvm/llvm-build/bin:/d/msys2/mingw64/bin:/usr/b
 bash 证明助手/工具/构建.sh
 
 case "$(uname -s)" in
-    Linux) TEST_EXE=./证明助手/构建/内核测试 ;;
-    *)     TEST_EXE=./证明助手/构建/内核测试.exe ;;
+    Linux)
+        TEST_KERNEL=./证明助手/构建/内核测试
+        TEST_IND=./证明助手/构建/归纳测试
+        ;;
+    *)
+        TEST_KERNEL=./证明助手/构建/内核测试.exe
+        TEST_IND=./证明助手/构建/归纳测试.exe
+        ;;
 esac
 
-"$TEST_EXE"
+RC=0
+"$TEST_KERNEL" || RC=1
+"$TEST_IND" || RC=1
+exit $RC
