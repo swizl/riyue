@@ -17,6 +17,7 @@ case "$(uname -s)" in
         TEST_ELAB=./证明助手/构建/月证测试
         TEST_TAC=./证明助手/构建/策略测试
         TEST_PROG=./证明助手/构建/程序测试
+        TEST_LIST=./证明助手/构建/列表测试
         ;;
     *)
         TEST_KERNEL=./证明助手/构建/内核测试.exe
@@ -25,6 +26,7 @@ case "$(uname -s)" in
         TEST_ELAB=./证明助手/构建/月证测试.exe
         TEST_TAC=./证明助手/构建/策略测试.exe
         TEST_PROG=./证明助手/构建/程序测试.exe
+        TEST_LIST=./证明助手/构建/列表测试.exe
         ;;
 esac
 
@@ -35,4 +37,5 @@ RC=0
 "$TEST_ELAB" || RC=1
 "$TEST_TAC" || RC=1
 "$TEST_PROG" || RC=1
+"$TEST_LIST" || RC=1
 exit $RC
