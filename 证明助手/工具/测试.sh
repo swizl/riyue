@@ -14,11 +14,13 @@ case "$(uname -s)" in
         TEST_KERNEL=./证明助手/构建/内核测试
         TEST_IND=./证明助手/构建/归纳测试
         TEST_EQ=./证明助手/构建/等式测试
+        TEST_ELAB=./证明助手/构建/月证测试
         ;;
     *)
         TEST_KERNEL=./证明助手/构建/内核测试.exe
         TEST_IND=./证明助手/构建/归纳测试.exe
         TEST_EQ=./证明助手/构建/等式测试.exe
+        TEST_ELAB=./证明助手/构建/月证测试.exe
         ;;
 esac
 
@@ -26,4 +28,5 @@ RC=0
 "$TEST_KERNEL" || RC=1
 "$TEST_IND" || RC=1
 "$TEST_EQ" || RC=1
+"$TEST_ELAB" || RC=1
 exit $RC
