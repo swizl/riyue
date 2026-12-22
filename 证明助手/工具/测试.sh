@@ -21,6 +21,8 @@ case "$(uname -s)" in
         TEST_ORD=./证明助手/构建/顺序测试
         TEST_SORT=./证明助手/构建/排序测试
         TEST_CHECK=./证明助手/构建/检查器测试
+        TEST_OBJ=./证明助手/构建/对象测试
+        CHECKER=./证明助手/构建/独立检查器
         ;;
     *)
         TEST_KERNEL=./证明助手/构建/内核测试.exe
@@ -33,6 +35,8 @@ case "$(uname -s)" in
         TEST_ORD=./证明助手/构建/顺序测试.exe
         TEST_SORT=./证明助手/构建/排序测试.exe
         TEST_CHECK=./证明助手/构建/检查器测试.exe
+        TEST_OBJ=./证明助手/构建/对象测试.exe
+        CHECKER=./证明助手/构建/独立检查器.exe
         ;;
 esac
 
@@ -47,4 +51,12 @@ RC=0
 "$TEST_ORD" || RC=1
 "$TEST_SORT" || RC=1
 "$TEST_CHECK" || RC=1
+"$TEST_OBJ" || RC=1
+
+# 独立检查器（单独进程，只链接内核 + 对象格式）：好对象必须通过，坏对象必须拒绝
+"$CHECKER" 证明助手/构建/对象.日月证 || RC=1
+if "$CHECKER" 证明助手/构建/对象_坏.日月证; then
+    echo "失败: 独立检查器接受了被篡改的对象文件" >&2
+    RC=1
+fi
 exit $RC
