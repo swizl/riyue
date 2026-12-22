@@ -20,6 +20,7 @@ case "$(uname -s)" in
         TEST_LIST=./证明助手/构建/列表测试
         TEST_ORD=./证明助手/构建/顺序测试
         TEST_SORT=./证明助手/构建/排序测试
+        TEST_CHECK=./证明助手/构建/检查器测试
         ;;
     *)
         TEST_KERNEL=./证明助手/构建/内核测试.exe
@@ -31,6 +32,7 @@ case "$(uname -s)" in
         TEST_LIST=./证明助手/构建/列表测试.exe
         TEST_ORD=./证明助手/构建/顺序测试.exe
         TEST_SORT=./证明助手/构建/排序测试.exe
+        TEST_CHECK=./证明助手/构建/检查器测试.exe
         ;;
 esac
 
@@ -44,4 +46,5 @@ RC=0
 "$TEST_LIST" || RC=1
 "$TEST_ORD" || RC=1
 "$TEST_SORT" || RC=1
+"$TEST_CHECK" || RC=1
 exit $RC
