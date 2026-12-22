@@ -23,6 +23,7 @@ case "$(uname -s)" in
         TEST_CHECK=./证明助手/构建/检查器测试
         TEST_OBJ=./证明助手/构建/对象测试
         CHECKER=./证明助手/构建/独立检查器
+        REPORT=./证明助手/构建/可信基报告
         ;;
     *)
         TEST_KERNEL=./证明助手/构建/内核测试.exe
@@ -37,6 +38,7 @@ case "$(uname -s)" in
         TEST_CHECK=./证明助手/构建/检查器测试.exe
         TEST_OBJ=./证明助手/构建/对象测试.exe
         CHECKER=./证明助手/构建/独立检查器.exe
+        REPORT=./证明助手/构建/可信基报告.exe
         ;;
 esac
 
@@ -59,4 +61,7 @@ if "$CHECKER" 证明助手/构建/对象_坏.日月证; then
     echo "失败: 独立检查器接受了被篡改的对象文件" >&2
     RC=1
 fi
+
+# 可信基行数报告：打印各层行数，可信层超出 3000 行预算则失败
+"$REPORT" || RC=1
 exit $RC
